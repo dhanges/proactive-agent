@@ -13,6 +13,6 @@ known-first-party = [
     "actor", "agent_state", "analyst_agent", "api", "architect_agent", "bench", "cli",
     "commit_tool", "complexity_analyzer", "crawler", "db", "fsutil",
     "fixes", "graph_writer", "hashing", "ignore", "ledger", "limits", "llm",
-    "orchestrator", "parser", "sandbox", "sql_guard", "test_generator", "timings",
+    "orchestrator", "parser", "resolver", "sandbox", "sql_guard", "test_generator", "timings",
     "validation_agent", "watcher",
 ]

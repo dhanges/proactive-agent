@@ -92,9 +92,11 @@ Stores the validated fix as a `pending` proposal in PostgreSQL (`proposed_fixes`
 
 **Nodes:** File, Class, Function, Method
 
-**Relationships:** CONTAINS (File → Function/Class), HAS_MEMBER (Class → Method), INHERITS (Class → Class), CALLS (Function/Method → Function/Method)
+**Relationships:** CONTAINS (File → Function/Class), HAS_MEMBER (Class → Method), INHERITS (Class → Class), CALLS (Function/Method → Function/Method, resolved through imports), IMPORTS (File → File, for modules in the same repository)
 
-**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line, params, calls, body_hash
+**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line, params, calls, call_refs, body_hash
+
+**Call resolution:** a call links to what the file actually imports under that name (following re-exports and aliases), else to a function defined in the same file, else to a name defined only once in the repository; otherwise it gets no edge. `self.m()` resolves within the class and its bases, and `super().m()` resolves through the bases. An import of an outside package (`os`, `requests`) never links to a same-named repository function.
 
 See [docs/architecture.md](docs/architecture.md) for the full data model.
 
@@ -150,7 +152,7 @@ The web dashboard at `http://localhost:8000` has these panels:
 
 ## Incremental Updates
 **Incremental graph updates**
-Each save re-parses only the saved file and patches its part of the graph in one transaction: stale nodes are deleted, the file's outgoing edges are rebuilt, and callers in other files are re-linked to newly added functions. Every function carries a semantic `body_hash` (its AST without comments, docstring or formatting), so comment- or formatting-only saves update line numbers but skip the LLM steps. `scan` is incremental too; use `scan --full` to rebuild from scratch.
+Each save re-parses only the saved file and patches its part of the graph in one transaction: stale nodes are deleted, the file's outgoing edges are rebuilt, and calls are re-resolved wherever the save can change the result: in files that import it, and for callers of any name it defines or used to define. Every function carries a semantic `body_hash` (its AST without comments, docstring or formatting), so comment- or formatting-only saves update line numbers but skip the LLM steps. `scan` is incremental too; use `scan --full` to rebuild from scratch.
 
 **Save-loop protection**
 Before the agent writes a fix (on approval, or immediately with `AUTO_APPLY=true`) it registers the hash of the content it is about to write. The watcher drops the event whose file hash matches (the graph is still updated), while any user edit, even seconds later, triggers normally. Repeated saves of a queued file collapse into one run, and the changed functions from each save are merged. Paths in `generated_tests/`, `.git/`, virtualenvs, build/cache folders, editor temp files, `.gitignore` and `.proactiveignore` are never watched.
@@ -174,8 +176,8 @@ The bench copies the repository to a temp directory, runs the full pipeline on e
 Every pipeline run, not only bench runs, writes one row per executed stage to the `stage_timings` table: duration, model, time to first token and tokens. The bench runs leave their rows in `audit_ledger` and `stage_timings`, with `triggered_by = bench`.
 
 ## Known Limitations
-**Calls are matched by bare name**
-A call to `helper()` links to every function or method named `helper` in the graph, across files, so call edges between same-named functions in different modules are over-reported.
+**Calls on objects of unknown type are only linked when the name is unique**
+There is no type inference: `obj.save()` gets no edge when several classes define `save`, and a unique name can still be linked wrongly. Constructor calls create no edge.
 
 **Top-level functions and class methods only**
 Nested functions, lambdas and module-level code are not graph nodes.
@@ -183,8 +185,8 @@ Nested functions, lambdas and module-level code are not graph nodes.
 **The sandbox ignores the target repo's own pytest config and conftest.py**
 Tests that depend on the repo's fixtures or pytest plugins won't run there.
 
-**Imports are not in the graph**
-The unused-dependency check scans source files with Python's `ast` module instead.
+**Decorated functions and methods are not graph nodes**
+Definitions with a decorator (`@property`, `@staticmethod`, `@app.get(...)`) are skipped by the parser, so they have no node and no edges.
 
 **Test regeneration conflicts**
 Generated tests are written before the first validation attempt. Because on retries, it was observed that different test regenerations can conflict with each other. The Architect receives the previous failure output as context to guide a different approach.
@@ -239,6 +241,7 @@ proactive-agent/
 ├── fsutil.py                # file ownership in bind-mounted repos
 ├── parser.py                # tree-sitter AST extraction
 ├── graph_writer.py          # Neo4j MERGE writes with stale node cleanup
+├── resolver.py              # import-aware call resolution
 ├── sandbox.py               # the one sandbox runner (locked-down Docker containers)
 ├── ledger.py                # PostgreSQL audit ledger
 ├── db.py                    # Neo4j connection manager

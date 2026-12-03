@@ -481,12 +481,50 @@ def get_dead_code(path: str):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+def _imported_modules(path: str) -> set:
+    """
+    Top-level modules imported anywhere under path (os, requests, ...),
+    normalised like requirement names. Read from the graph (File.imported_modules,
+    written by the scan); a path that hasn't been scanned falls back to walking
+    the source files with Python's ast module.
+    """
+    from db import get_driver
+
+    def norm(name):
+        return name.lower().replace('-', '_')
+
+    with get_driver().session() as session:
+        rows = list(session.run("""
+            MATCH (f:File) WHERE f.path STARTS WITH $path AND f.imported_modules IS NOT NULL
+            RETURN f.imported_modules AS modules
+        """, path=path))
+    if rows:
+        return {norm(m) for r in rows for m in r["modules"]}
+
+    import ast
+    imported = set()
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in ('venv', '__pycache__', 'generated_tests')]
+        for fname in files:
+            if fname.endswith('.py') and not fname.startswith('test_'):
+                try:
+                    with open(os.path.join(root, fname)) as f:
+                        tree = ast.parse(f.read())
+                except Exception:
+                    continue
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        imported.update(norm(a.name.split('.')[0]) for a in node.names)
+                    elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                        imported.add(norm(node.module.split('.')[0]))
+    return imported
+
+
 @app.get("/api/analysis/zombies")
 def get_zombie_deps(path: str):
     """Packages declared in requirements.txt but never imported."""
     try:
         import re
-        from db import get_driver
 
         # parse requirements.txt
         req_file = os.path.join(path, "requirements.txt")
@@ -503,43 +541,7 @@ def get_zombie_deps(path: str):
                         if pkg:
                             declared.add(pkg)
 
-        # get all imports from Neo4j for this path
-        driver = get_driver()
-        with driver.session() as session:
-            result = session.run("""
-                MATCH (f:File)-[:IMPORTS]->(i)
-                WHERE f.path STARTS WITH $path
-                RETURN DISTINCT i.name AS name
-            """, path=path)
-            imported = {row["name"].lower().replace('-', '_')
-                       for row in result
-                       if row["name"]}
-
-        # also check source files directly for import statements as a fallback
-        if not imported:
-            import ast
-            for root, dirs, files in os.walk(path):
-                dirs[:] = [d for d in dirs
-                           if d not in ('venv', '__pycache__', 
-                                       'generated_tests')]
-                for fname in files:
-                    if fname.endswith('.py') and not fname.startswith('test_'):
-                        try:
-                            with open(os.path.join(root, fname)) as f:
-                                tree = ast.parse(f.read())
-                            for node in ast.walk(tree):
-                                if isinstance(node, ast.Import):
-                                    for alias in node.names:
-                                        imported.add(
-                                            alias.name.split('.')[0].lower()
-                                            .replace('-', '_'))
-                                elif isinstance(node, ast.ImportFrom):
-                                    if node.module:
-                                        imported.add(
-                                            node.module.split('.')[0].lower()
-                                            .replace('-', '_'))
-                        except Exception:
-                            pass
+        imported = _imported_modules(path)
 
         zombies = declared - imported
 
@@ -639,29 +641,7 @@ def generate_report(req: ScanRequest):
                         if pkg:
                             declared.add(pkg)
 
-        imported = set()
-        import ast
-        for root, dirs, files in os.walk(path):
-            dirs[:] = [d for d in dirs
-                       if d not in ('venv', '__pycache__', 'generated_tests')]
-            for fname in files:
-                if fname.endswith('.py') and not fname.startswith('test_'):
-                    try:
-                        with open(os.path.join(root, fname)) as f:
-                            tree = ast.parse(f.read())
-                        for node in ast.walk(tree):
-                            if isinstance(node, ast.Import):
-                                for alias in node.names:
-                                    imported.add(
-                                        alias.name.split('.')[0].lower()
-                                        .replace('-', '_'))
-                            elif isinstance(node, ast.ImportFrom):
-                                if node.module:
-                                    imported.add(
-                                        node.module.split('.')[0].lower()
-                                        .replace('-', '_'))
-                    except Exception:
-                        pass
+        imported = _imported_modules(path)
 
         stdlib = {
             'os', 'sys', 're', 'json', 'math', 'time', 'datetime',

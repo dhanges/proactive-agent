@@ -24,9 +24,9 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 
 | Node | Key properties |
 |---|---|
-| `File` | `path`, `name`, `hash` (content hash), `language` |
+| `File` | `path`, `name`, `hash` (content hash), `language`, `root` (the repository it belongs to), `imports_json` (every import statement, structured), `imported_modules` (top-level modules of absolute imports) |
 | `Class` | `name`, `file`, `start_line`, `end_line`, `superclasses` |
-| `Function` | `name`, `file`, `start_line`, `end_line`, `params`, `calls`, `body_hash`, `complexity`, `complexity_score`, `is_buggy` |
+| `Function` | `name`, `file`, `start_line`, `end_line`, `params`, `calls` (bare names), `call_refs` (each call with its receiver: `""`, `self`, `mod`, `super()`, `?` for anything else), `body_hash`, `complexity`, `complexity_score`, `is_buggy` |
 | `Method` | as `Function`, plus `class` |
 
 | Relationship | Meaning |
@@ -34,9 +34,27 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 | `(File)-[:CONTAINS]->(Function\|Class)` | Defined in this file |
 | `(Class)-[:HAS_MEMBER]->(Method)` | Method of this class |
 | `(Class)-[:INHERITS]->(Class)` | Subclass of |
-| `(Function\|Method)-[:CALLS]->(Function\|Method)` | Calls, matched by name (see Known limitations) |
+| `(Function\|Method)-[:CALLS]->(Function\|Method)` | Calls, resolved through imports (see Call resolution) |
+| `(File)-[:IMPORTS]->(File)` | Imports a module in the same repository |
 
 `body_hash` is a hash of the function's AST with comments, docstring and formatting removed, so only edits that can change behaviour change it.
+
+#### Call resolution (`resolver.py`)
+
+Calls resolve within one repository: the files sharing a `root`, which is the nearest folder with `.git` above the scanned path, or the scanned path itself. Each call is resolved in this order, and gets no edge if none applies:
+
+1. **A name imported into the file.** The import is followed to the file that defines the name, through package re-exports (`from .core import helper` in an `__init__.py`), star imports, aliases and relative imports. An import that leads outside the repository (`os`, `requests`) resolves to nothing, even when a repository function has the same name.
+2. **A function defined in the same file.**
+3. **A name defined exactly once in the repository.**
+
+Receivers:
+- `self.m()` / `cls.m()` resolve to the method in the enclosing class, or the nearest base class that can be resolved.
+- `super().m()` starts at the base classes.
+- `mod.f()` and `pkg.sub.f()` resolve through the imported module; `Klass.m()` resolves through the class.
+- A bare call never resolves to a method, and calling a class (a constructor) creates no edge.
+- A call on an object of unknown type (`obj.m()`, `self.attr.m()`) only uses step 3. The same-file step is skipped for these, because on FastAPI it mostly linked dict calls like `scope.get()` to unrelated methods named `get`.
+
+Absolute imports are matched against module paths in the repository. When several files fit (two `utils.py`), the one closest to the importing file wins.
 
 ### Audit ledger (Postgres)
 
@@ -62,11 +80,12 @@ Started by `cli.py scan <path> [--full] [--graph-only]` or `POST /api/scan` (one
 
 1. Find source files (`ignore.py`): `.py` files, excluding `test_*` / `*_test.py`, virtualenvs, caches, build output, `generated_tests/`, dot-directories, editor temp files, and anything matched by the repository's `.gitignore` or `.proactiveignore`.
 2. Remove graph entries for files that no longer exist.
-3. Parse each file with tree-sitter (`parser.py`): imports, top-level functions, and classes with their methods, parameters and call names.
+3. Parse each file with tree-sitter (`parser.py`): imports (module, imported names, aliases, relative level), top-level functions, and classes with their methods, parameters and calls (name and receiver).
 4. Sync each file into the graph (`graph_writer.update_file`):
-   - A file whose content hash matches the graph is skipped.
-   - Otherwise one transaction upserts nodes, deletes stale ones, rebuilds the file's outgoing edges, and re-links incoming `CALLS` and `INHERITS` edges from other files.
+   - A file whose content hash matches the graph is skipped. Files written before call resolution existed (no `root` recorded) are rewritten once.
+   - Otherwise one transaction upserts nodes, deletes stale ones, and rebuilds the file's `CONTAINS`, `HAS_MEMBER` and `INHERITS` edges.
    - It returns the functions whose `body_hash` changed.
+   - After all files are written, `graph_writer.relink` resolves `CALLS` and `IMPORTS` once for the changed files (see Call resolution).
 5. Analyse complexity for changed functions (`complexity_analyzer.py`):
    - Layer 1 (static): depth of input-dependent loops (constant `range(N)` loops don't count), sorting calls, and linear builtins.
    - Layer 2 (LLM): used for recursion, `while` loops, and nested loops containing `break`.
@@ -81,6 +100,7 @@ Started by `cli.py watch <path>` or `POST /api/watch/start`.
 
 - File events are debounced per file (`WATCH_DEBOUNCE_SECONDS`, default 1.5 s), including editors that save by renaming over the file.
 - A deleted file is removed from the graph.
+- A saved file is synced and its calls re-resolved in the same transaction. Callers elsewhere are re-resolved too when the result can change: files that import it (directly or through re-exports), and callers of any name it defines or used to define, since a new or removed definition can make a name unique or ambiguous.
 - The agent's own writes, including approved proposals, are recognised by content hash (registered just before writing): the graph is updated, but the pipeline is not triggered again.
 - Runs are attributed to the repository's `git config user.email` (read from `.git/config` when the `git` binary is unavailable), else `unknown`.
 - If no function's `body_hash` changed (comments or formatting only), the graph is updated and analysis is skipped.
@@ -144,7 +164,7 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 | GET | `/api/feed` | Live pipeline messages |
 | GET | `/api/queue/status` | Pipeline queue contents |
 | GET | `/api/analysis/dead-code` | Functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` |
-| GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported |
+| GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported (from `File.imported_modules` in the graph; source files are scanned with `ast` only if the path hasn't been scanned) |
 | POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
 
 Endpoints that start or decide work read the `X-Actor` header (default `unknown`): `/api/prompt` records it as `triggered_by`, approve and reject as `decided_by` / `approved_by`.
@@ -153,7 +173,7 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 
 ## Tests and CI
 
-- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, `scan --graph-only`, the review gate, stage timings, and the bench (manifest, held-out tests against the originals and the fake fixes, scoring). They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
+- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, `scan --graph-only`, the review gate, stage timings, call resolution (imports, re-exports, `self` and `super()`, ambiguity), the zombie check's import source, and the bench (manifest, held-out tests against the originals and the fake fixes, scoring). They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
 - Tests marked `integration` need Neo4j, Postgres or the Docker socket. They are excluded from `make check` and CI and run with `make test-integration`.
 - `make check` runs ruff and pytest; `make docker-test` builds the image and runs the tests inside it with networking disabled.
 - GitHub Actions (`.github/workflows/ci.yml`) runs `make check`, then builds the image, runs the tests inside it offline, starts it against a Postgres service, and polls `/health`.
@@ -174,11 +194,11 @@ With `--fake`, the analyst, architect, testgen and complexity agents use the rou
 
 ## Known limitations
 
-- **Calls are matched by bare name.** A call to `helper()` links to every function or method named `helper` in the graph, across files, so call edges between same-named functions in different modules are over-reported.
+- **Calls on objects of unknown type are only linked when the method name is unique in the repository.** There is no type inference, so `obj.save()` gets no edge when several classes define `save`, and a unique name can still be linked wrongly (`websocket.close()` to the only repository `close`). Constructor calls create no edge.
 - **Top-level functions and class methods only.** Nested functions, lambdas and module-level code are not graph nodes.
+- **Decorated functions and methods are not graph nodes.** Definitions with a decorator (`@property`, `@staticmethod`, `@app.get(...)`) are skipped by the parser, so they have no node and no edges.
 - **Python only.** Only `.py` files are parsed.
 - **The sandbox ignores the target repo's own pytest config and conftest.py.** Tests that depend on the repo's fixtures or pytest plugins won't run there.
-- **Imports are not in the graph.** The unused-dependency check scans source files with Python's `ast` module instead.
 - **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 - **Generated tests can still be wrong.** By default `testgen` and `architect` use different providers, so one model's misunderstanding does not write both the fix and the test that accepts it. Tests are asked to check intended behaviour, and the baseline run filters out tests that were already wrong, but a generated test can still be wrong. The bench judges fixes with held-out tests instead.
 - **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them. The bench includes two decoys to measure this and reports how many were flagged.

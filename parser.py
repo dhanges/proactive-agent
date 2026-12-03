@@ -8,29 +8,105 @@ parser = Parser(PY_LANGUAGE)
 def get_text(source, node):
     return source[node.start_byte:node.end_byte].decode("utf-8")
 
-def find_calls(source, node, calls=None):
-    if calls is None:
-        calls = []
+def _receiver(source, obj):
+    """Text of a call's receiver: "", "self", "mod", "pkg.sub", "super()" or "?"."""
+    if obj.type == "identifier":
+        return get_text(source, obj)
+    if obj.type == "attribute":
+        inner = obj.child_by_field_name("object")
+        attr = obj.child_by_field_name("attribute")
+        head = _receiver(source, inner) if inner else "?"
+        return "?" if head in ("?", "super()") or not attr else f"{head}.{get_text(source, attr)}"
+    if obj.type == "call":
+        fn = obj.child_by_field_name("function")
+        if fn is not None and fn.type == "identifier" and get_text(source, fn) == "super":
+            return "super()"
+    return "?"
+
+
+def find_call_refs(source, node, refs=None):
+    """
+    Every call in a function as {"name", "receiver"}. Like the original
+    extractor it does not descend into a call's arguments or receiver.
+    """
+    if refs is None:
+        refs = []
     if node.type == "call":
         func_node = node.child_by_field_name("function")
         if func_node:
             if func_node.type == "attribute":
                 attr = func_node.child_by_field_name("attribute")
+                obj = func_node.child_by_field_name("object")
                 if attr:
-                    calls.append(get_text(source, attr))
+                    refs.append({"name": get_text(source, attr),
+                                 "receiver": _receiver(source, obj) if obj else "?"})
             elif func_node.type == "identifier":
-                calls.append(get_text(source, func_node))
-        return calls
+                refs.append({"name": get_text(source, func_node), "receiver": ""})
+        return refs
     for child in node.children:
-        find_calls(source, child, calls)
-    return calls
+        find_call_refs(source, child, refs)
+    return refs
+
+
+def find_calls(source, node):
+    """Bare names of the calls in a function (stored on graph nodes as `calls`)."""
+    return [r["name"] for r in find_call_refs(source, node)]
+
+
+def _walk(node):
+    yield node
+    for child in node.children:
+        yield from _walk(child)
+
 
 def extract_imports(source, root):
+    """
+    Every import statement in the file, including ones inside functions or
+    try blocks, as dicts:
+      {"kind": "import", "module": "a.b", "alias": "c"|None, "level": 0}
+      {"kind": "from", "module": "sib", "level": 1,
+       "names": [{"name": "f", "alias": "g"|None}, ...]}   ("*" for star imports)
+    """
     imports = []
-    for child in root.children:
-        if child.type in ("import_statement", "import_from_statement"):
-            imports.append(get_text(source, child))
+    for node in _walk(root):
+        if node.type == "import_statement":
+            for child in node.children_by_field_name("name"):
+                if child.type == "aliased_import":
+                    imports.append({"kind": "import", "level": 0,
+                                    "module": get_text(source, child.child_by_field_name("name")),
+                                    "alias": get_text(source, child.child_by_field_name("alias"))})
+                else:
+                    imports.append({"kind": "import", "level": 0,
+                                    "module": get_text(source, child), "alias": None})
+        elif node.type == "import_from_statement":
+            module_node = node.child_by_field_name("module_name")
+            module, level = "", 0
+            if module_node is not None and module_node.type == "relative_import":
+                for part in module_node.children:
+                    if part.type == "import_prefix":
+                        level = get_text(source, part).count(".")
+                    elif part.type == "dotted_name":
+                        module = get_text(source, part)
+            elif module_node is not None:
+                module = get_text(source, module_node)
+            names = []
+            for child in node.children_by_field_name("name"):
+                if child.type == "aliased_import":
+                    names.append({"name": get_text(source, child.child_by_field_name("name")),
+                                  "alias": get_text(source, child.child_by_field_name("alias"))})
+                else:
+                    names.append({"name": get_text(source, child), "alias": None})
+            if any(c.type == "wildcard_import" for c in node.children):
+                names.append({"name": "*", "alias": None})
+            imports.append({"kind": "from", "module": module, "level": level, "names": names})
     return imports
+
+
+def imported_modules(imports):
+    """Top-level names of absolute imports (os, requests, ...), for the zombie check."""
+    return sorted({i["module"].split(".")[0] for i in imports
+                   if i["level"] == 0 and i["module"]})
+
 
 def extract_functions(source, root):
     functions = []
@@ -45,6 +121,7 @@ def extract_functions(source, root):
                     if p.is_named and p.type == "identifier"
                 ],
                 "calls": find_calls(source, child),
+                "call_refs": find_call_refs(source, child),
                 "start_line": child.start_point[0] + 1,
                 "end_line": child.end_point[0] + 1,
                 "body_hash": body_hash(get_text(source, child)),
@@ -78,6 +155,7 @@ def extract_classes(source, root):
                             if p.is_named and p.type == "identifier"
                         ],
                         "calls": find_calls(source, item),
+                        "call_refs": find_call_refs(source, item),
                         "start_line": item.start_point[0] + 1,
                         "end_line": item.end_point[0] + 1,
                         "body_hash": body_hash(get_text(source, item)),
@@ -100,10 +178,12 @@ def parse_file(filepath):
         tree = parser.parse(source)
         root = tree.root_node
 
+        imports = extract_imports(source, root)
         return {
             "filepath": filepath,
             "hash": content_hash(source),
-            "imports": extract_imports(source, root),
+            "imports": imports,
+            "imported_modules": imported_modules(imports),
             "functions": extract_functions(source, root),
             "classes": extract_classes(source, root),
             "error": None
@@ -114,6 +194,7 @@ def parse_file(filepath):
             "filepath": filepath,
             "hash": None,
             "imports": [],
+            "imported_modules": [],
             "functions": [],
             "classes": [],
             "error": str(e)

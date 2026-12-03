@@ -1,6 +1,7 @@
 import os
 from parser import parse_file
-from graph_writer import update_file, remove_missing_files
+from graph_writer import update_file, remove_missing_files, relink
+from resolver import repo_root
 from db import close_driver
 from ignore import find_source_files, reload_repo_spec
 from test_generator import generate_tests_for_repo
@@ -56,16 +57,21 @@ def crawl(directory, full=False, generate_tests=True, analyse_complexity=True):
         if result["error"]:
             print(f"  ERROR: {filepath} — {result['error']}")
 
-    # update_file rebuilds a file's outgoing edges and re-links incoming
-    # edges from files already written, so one pass covers every relationship
+    # write every file first, then resolve calls and imports once: a call
+    # can only be resolved when the file it imports from is in the graph
     print("\nPhase 2: Syncing graph...")
+    root = repo_root(directory)
     changed_by_file = {}
     for result in parsed_results:
-        update = update_file(result)
+        update = update_file(result, root=root, link=False)
         if not update["skipped"]:
             changed_by_file[result["filepath"]] = update["changed"]
     print(f"  {len(changed_by_file)} file(s) changed, "
           f"{len(parsed_results) - len(changed_by_file)} unchanged.")
+    if changed_by_file:
+        linked = relink(root, list(changed_by_file))
+        print(f"  Resolved {linked['calls']} call(s) and {linked['imports']} import(s) "
+              f"from {linked['callers']} function(s).")
 
     if analyse_complexity:
         print("\nPhase 3: Analysing complexity...")
