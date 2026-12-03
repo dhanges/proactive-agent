@@ -191,6 +191,13 @@ def architect_agent(state) -> object:
 
     primary_context = all_context[0]
 
+    # Splice at the function's real boundaries from the graph. The analyst's
+    # line numbers are typed by an LLM and can cover only part of the
+    # function, which left half the old body behind after the replacement.
+    if primary_context.get("start_line") and primary_context.get("end_line"):
+        issue.line_start = primary_context["start_line"]
+        issue.line_end   = primary_context["end_line"]
+
     # read source code
     function_source = read_function_source(
         issue.affected_file, issue.line_start, issue.line_end)

@@ -11,7 +11,16 @@ def apply_fix_to_disk(filepath: str, new_content: str):
     Atomically write the validated fix to the real file on disk.
     The expected hash is registered first, so the watcher recognises this
     write as the agent's own and does not re-trigger the pipeline.
+    Refuses content that isn't valid Python, so a validator bug can never
+    leave a broken source file on disk.
     """
+    import ast
+    try:
+        ast.parse(new_content, filename=filepath)
+    except SyntaxError as e:
+        raise ValueError(f"refusing to write {filepath}: fix is not valid Python "
+                         f"({e.msg}, line {e.lineno})") from e
+
     from watcher import mark_committed
     mark_committed(filepath, new_content)
 

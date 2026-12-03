@@ -1,4 +1,6 @@
+import ast
 import os
+import re
 import shutil
 import tempfile
 from sandbox import run_in_sandbox
@@ -63,6 +65,48 @@ def prepare_baseline_package(original_filepath: str,
     return tmp_dir
 
 
+# "test_utils.py::test_average_empty PASSED   [ 16%]" (pytest -v result lines)
+_RESULT_LINE = re.compile(
+    r"^\S+?::(?P<name>\S+)\s+(?P<status>PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)\b")
+
+
+def _empty_run() -> dict:
+    return {"passed": False, "tests_run": 0, "tests_passed": 0,
+            "passing_tests": set(), "failing_tests": set(),
+            "collection_error": True}
+
+
+def parse_pytest_output(output: str) -> dict:
+    """
+    Per-test results from `pytest -v` output, keyed by bare test name.
+    Names come from the -v result lines, not the short summary, so a
+    "FAILED x::test_a - NameError: ..." suffix never becomes part of the name.
+    collection_error is True when pytest could not import the test module
+    (e.g. the fixed file has a SyntaxError): no test results exist then, and
+    that must never count as "no regressions".
+    """
+    passing, failing = set(), set()
+    collection_error = False
+    for raw in output.splitlines():
+        line = raw.strip()
+        m = _RESULT_LINE.match(line)
+        if m:
+            if m["status"] in ("PASSED", "XFAIL"):
+                passing.add(m["name"])
+            elif m["status"] in ("FAILED", "ERROR", "XPASS"):
+                failing.add(m["name"])
+            continue
+        if (line.startswith("ERROR collecting") or "error during collection" in line
+                or "errors during collection" in line
+                or (line.startswith("ERROR ") and "::" not in line)):
+            collection_error = True
+    return {"tests_run": len(passing) + len(failing),
+            "tests_passed": len(passing),
+            "passing_tests": passing,
+            "failing_tests": failing,
+            "collection_error": collection_error}
+
+
 def run_tests_in_sandbox(tmp_dir: str, test_filename: str) -> dict:
     """
     Runs pytest inside a Docker container.
@@ -91,67 +135,38 @@ def run_tests_in_sandbox(tmp_dir: str, test_filename: str) -> dict:
 
         output_str = (output.decode("utf-8")
                       if isinstance(output, bytes) else str(output))
-
-        passed        = 0
-        failed        = 0
-        failing_tests = set()
-
-        for line in output_str.split('\n'):
-            # collect names of failing tests e.g. "FAILED test_utils.py::test_get_first_empty"
-            if line.strip().startswith('FAILED'):
-                parts = line.strip().split('::')
-                if len(parts) >= 2:
-                    failing_tests.add(parts[-1].strip())
-
-            if ' passed' in line or ' failed' in line or ' error' in line:
-                parts = line.strip().split()
-                for i, part in enumerate(parts):
-                    if part in ('passed,', 'passed'):
-                        try:
-                            passed = int(parts[i - 1])
-                        except (ValueError, IndexError):
-                            pass
-                    if part in ('failed,', 'failed', 'error,', 'error'):
-                        try:
-                            failed += int(parts[i - 1])
-                        except (ValueError, IndexError):
-                            pass
-
-        total          = passed + failed
-        overall_passed = failed == 0 and passed > 0
-
+        parsed = parse_pytest_output(output_str)
         return {
-            "passed":        overall_passed,
-            "output":        output_str,
-            "error":         None,
-            "tests_run":     total,
-            "tests_passed":  passed,
-            "failing_tests": failing_tests
+            "passed":  (not parsed["collection_error"] and not parsed["failing_tests"]
+                        and bool(parsed["passing_tests"])),
+            "output":  output_str,
+            "error":   None,
+            **parsed,
         }
 
     except docker.errors.ContainerError as e:
         error_output = e.stderr.decode("utf-8") if e.stderr else str(e)
-        return {
-            "passed":        False,
-            "output":        error_output,
-            "error":         error_output,
-            "tests_run":     0,
-            "tests_passed":  0,
-            "failing_tests": set()
-        }
+        return {**_empty_run(), "output": error_output, "error": error_output}
 
     except Exception as e:
-        return {
-            "passed":        False,
-            "output":        None,
-            "error":         str(e),
-            "tests_run":     0,
-            "tests_passed":  0,
-            "failing_tests": set()
-        }
+        return {**_empty_run(), "output": None, "error": str(e)}
 
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def find_regressions(baseline: dict, fixed: dict) -> set:
+    """Tests that passed on the original file but do not pass on the fixed one."""
+    return baseline["passing_tests"] - fixed["passing_tests"]
+
+
+def check_syntax(source: str, filename: str = "<fix>"):
+    """None if source parses as Python, else a one-line error description."""
+    try:
+        ast.parse(source, filename=filename)
+        return None
+    except SyntaxError as e:
+        return f"{type(e).__name__}: {e.msg} (line {e.lineno})"
 
 
 def validation_agent(state) -> object:
@@ -186,6 +201,18 @@ def validation_agent(state) -> object:
 
     print(f"  [Validator] Using test file: {test_file}")
 
+    # a fix that isn't valid Python can't pass; fail fast without Docker and
+    # hand the error to the Architect for the retry
+    syntax_error = check_syntax(state.fix, state.issue_report.affected_file)
+    if syntax_error:
+        print(f"  [Validator] FAILED — fix is not valid Python: {syntax_error}")
+        state.validation_result = ValidationResult(
+            passed=False,
+            sandbox_output=f"Fixed file does not parse: {syntax_error}",
+            error_message=syntax_error,
+        )
+        return state
+
     # ── Run 1: Baseline (original file) ──────────────────────────
     print(f"  [Validator] Running baseline (original file)...")
     baseline_dir = prepare_baseline_package(
@@ -212,12 +239,16 @@ def validation_agent(state) -> object:
         test_file=test_file
     )
     fixed_result  = run_tests_in_sandbox(fixed_dir, test_filename)
-    fixed_failing = fixed_result["failing_tests"]
 
-    # ── Compare: regressions = tests that passed before but fail now ──
-    regressions = fixed_failing - baseline_failing
+    # ── Compare: regressions = tests that passed before but don't pass now
+    # (failing, erroring, or missing because the module no longer imports)
+    regressions = find_regressions(baseline_result, fixed_result)
 
-    if regressions:
+    if fixed_result["collection_error"]:
+        print(f"  [Validator] Test module failed to import against the fixed file")
+        regressions = regressions or {"<collection error>"}
+        overall_passed = False
+    elif regressions:
         print(f"  [Validator] REGRESSIONS detected: {', '.join(regressions)}")
         overall_passed = False
     elif fixed_result["tests_passed"] == 0 and fixed_result["tests_run"] == 0:
