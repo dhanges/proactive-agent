@@ -1,6 +1,8 @@
 # Model per agent. Override any entry at runtime with
 #   MODEL_<AGENT>=provider:model   e.g. MODEL_ARCHITECT=anthropic:claude-opus-5-5
-# Providers: openai, anthropic
+# Providers: openai, anthropic, fake
+#   fake:<set> returns tests/fixtures/llm/<set>/<agent>.txt verbatim (offline,
+#   deterministic; used by tests and CI). A missing fixture raises.
 
 default:
   provider: openai

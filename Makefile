@@ -2,7 +2,7 @@
 PYTHON ?= $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python)
 IMAGE  ?= proactive-agent:ci
 
-.PHONY: install lint test check run docker-build docker-test up down
+.PHONY: install lint test test-integration check run docker-build docker-test up down
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -12,6 +12,10 @@ lint:
 
 test:
 	$(PYTHON) -m pytest -q
+
+# needs Neo4j, Postgres and Docker (e.g. `make up`); not part of check or CI
+test-integration:
+	$(PYTHON) -m pytest -q -m integration
 
 check: lint test
 

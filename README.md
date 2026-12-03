@@ -211,7 +211,7 @@ proactive-agent/
 ├── models.yaml              # model per agent
 ├── .env.example             # every env var, with safe defaults
 ├── Makefile                 # make check / docker-test (same commands as CI)
-├── tests/                   # offline unit tests
+├── tests/                   # offline unit tests (+ integration tests: make test-integration)
 ├── sample_repo/             # demo target with planted issues
 ├── docs/architecture.md     # full architecture
 └── requirements.txt
@@ -260,6 +260,8 @@ ORDER BY timestamp DESC;
 ## Models
 
 Each agent's model is set in `models.yaml` (providers: `openai`, `anthropic`) and can be overridden per run with `MODEL_<AGENT>=provider:model`, e.g. `MODEL_ARCHITECT=anthropic:claude-opus-5-5`. Every call goes through `llm.py`, which streams and logs time to first token, total latency and token usage. `LLM_DAILY_TOKEN_BUDGET` caps daily token spend (0 = unlimited).
+
+For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that returns `tests/fixtures/llm/canned/<agent>.txt` verbatim; a missing fixture raises instead of improvising. Unit tests cannot reach a real model: the OpenAI and Anthropic adapters are blocked in `tests/conftest.py`.
 
 ## Guardrails
 

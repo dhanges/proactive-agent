@@ -145,7 +145,36 @@ def _anthropic_complete(model, prompt, max_tokens, temperature, opts):
     )
 
 
-_ADAPTERS = {"openai": _openai_complete, "anthropic": _anthropic_complete}
+class FakeFixtureMissing(LookupError):
+    """The fake provider has no fixture for this agent; never silently improvise."""
+
+
+# fake:<set> reads <FAKE_LLM_DIR>/<set>/<agent>.txt
+_FAKE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "fixtures", "llm")
+
+
+def _fake_complete(model, prompt, max_tokens, temperature, opts):
+    """
+    Deterministic offline provider for tests and CI: MODEL_<AGENT>=fake:<set>
+    returns the fixture file for that agent verbatim, whatever the prompt.
+    """
+    agent = opts.get("_agent", "unknown")
+    path = os.path.join(os.getenv("FAKE_LLM_DIR", _FAKE_DIR), model, f"{agent}.txt")
+    if not os.path.isfile(path):
+        raise FakeFixtureMissing(
+            f"fake LLM provider: no fixture for agent '{agent}' in set '{model}' "
+            f"(expected {path})")
+    with open(path) as f:
+        text = f.read()
+    return LLMResult(
+        text=text, provider="fake", model=model,
+        input_tokens=len(prompt.split()), output_tokens=len(text.split()),
+        ttft_ms=0.0, total_ms=0.0, stop_reason="end_turn",
+    )
+
+
+_ADAPTERS = {"openai": _openai_complete, "anthropic": _anthropic_complete,
+             "fake": _fake_complete}
 
 
 def complete(agent: str, prompt: str, max_tokens: int = 2000,
@@ -157,7 +186,7 @@ def complete(agent: str, prompt: str, max_tokens: int = 2000,
     if not adapter:
         raise ValueError(f"unknown LLM provider '{cfg['provider']}' for {agent}")
     result = adapter(cfg["model"], prompt, max_tokens, temperature,
-                     {**cfg.get("options", {}), **opts})
+                     {**cfg.get("options", {}), **opts, "_agent": agent})
     _record_usage(result)
     print(f"  [LLM] {agent}: {result.provider}/{result.model} "
           f"ttft={result.ttft_ms and round(result.ttft_ms)}ms "

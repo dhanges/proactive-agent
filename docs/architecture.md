@@ -105,7 +105,7 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 ## LLM layer (`llm.py`, `models.yaml`)
 
 - Agents call `complete(agent, prompt)`; no agent imports a vendor SDK.
-- Providers: OpenAI and Anthropic, both streamed.
+- Providers: OpenAI and Anthropic, both streamed, plus `fake` for tests: `fake:<set>` returns `tests/fixtures/llm/<set>/<agent>.txt` verbatim (directory overridable with `FAKE_LLM_DIR`) and raises `FakeFixtureMissing` when an agent has no fixture.
 - `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime.
 - Each call logs time to first token, total latency, and input and output tokens.
 - `LLM_DAILY_TOKEN_BUDGET` (0 = unlimited) stops all calls once the day's total is reached (`BudgetExceeded`).
@@ -134,7 +134,8 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 
 ## Tests and CI
 
-- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, and `scan --graph-only`. They need no network, API keys, databases or Docker daemon.
+- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, and `scan --graph-only`. They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
+- Tests marked `integration` need Neo4j, Postgres or the Docker socket. They are excluded from `make check` and CI and run with `make test-integration`.
 - `make check` runs ruff and pytest; `make docker-test` builds the image and runs the tests inside it with networking disabled.
 - GitHub Actions (`.github/workflows/ci.yml`) runs `make check`, then builds the image, runs the tests inside it offline, starts it against a Postgres service, and polls `/health`.
 - `sample_repo/` is a small demo target with planted issues.
