@@ -1,0 +1,7 @@
+#match: Entity: find_duplicates \(
+{
+  "fixed_function": "def find_duplicates(items):\n    \"\"\"Values that appear more than once, in the order they first appear.\"\"\"\n    counts = {}\n    for item in items:\n        counts[item] = counts.get(item, 0) + 1\n    duplicates, added = [], set()\n    for item in items:\n        if counts[item] > 1 and item not in added:\n            duplicates.append(item)\n            added.add(item)\n    return duplicates\n",
+  "complexity_after": "O(n)",
+  "explanation": "Find duplicates in linear time with the same output order.",
+  "improvement_summary": "before: O(n^2) \u2014 after: O(n)"
+}

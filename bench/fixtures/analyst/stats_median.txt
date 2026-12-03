@@ -1,0 +1,14 @@
+#match: FILE: (?P<file>\S*/stats_median\.py)\s
+{
+  "issue_found": true,
+  "issue_type": "bug",
+  "goal": "Return the mean of the two middle values when the list has even length.",
+  "description": "For an even number of values median returns the upper middle value: median([1, 2, 3, 4]) returns 3 instead of 2.5.",
+  "entities_involved": [
+    "median"
+  ],
+  "affected_file": "${file}",
+  "line_start": 1,
+  "line_end": 5,
+  "complexity_before": "O(n log n)"
+}

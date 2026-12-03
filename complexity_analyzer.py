@@ -3,11 +3,7 @@ import re
 import json
 import tree_sitter_python as tspython
 from tree_sitter import Language, Parser
-from dotenv import load_dotenv
-from openai import OpenAI
-
-load_dotenv()
-client = OpenAI()
+from llm import complete, strip_fences
 
 PY_LANGUAGE = Language(tspython.language())
 parser = Parser(PY_LANGUAGE)
@@ -252,18 +248,21 @@ Respond ONLY with a JSON object — no markdown, no backticks, no preamble:
 
 Use standard Big-O notation: O(1), O(log n), O(n), O(n log n), O(n^2), O(n^3), O(2^n)
 """
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=200,
-        temperature=0,
-        messages=[{"role": "user", "content": prompt}]
-    )
-    text = re.sub(r'```json|```', '', response.choices[0].message.content).strip()
+    text = strip_fences(
+        complete("complexity", prompt, max_tokens=200, temperature=0).text)
     try:
         result = json.loads(text)
-        return result.get("complexity", "unknown")
+        return normalize_complexity(result.get("complexity", "unknown"))
     except Exception:
         return "unknown"
+
+
+def normalize_complexity(value: str) -> str:
+    """Map LLM notation (O(n^2), O(N**2), O(nlogn)) onto COMPLEXITY_SCORE keys."""
+    v = re.sub(r"\s+", "", str(value)).replace("N", "n").replace("**", "^")
+    v = v.replace("^2", "\u00b2").replace("^3", "\u00b3")
+    v = v.replace("nlogn", "n log n").replace("logn", "log n")
+    return v if v in COMPLEXITY_SCORE else "unknown"
 
 
 def analyze_function_complexity(filepath, function_name, start_line, end_line):
@@ -305,7 +304,7 @@ def analyze_function_complexity(filepath, function_name, start_line, end_line):
         return {"complexity": "unknown", "complexity_score": 0, "method": f"error: {e}"}
 
 
-def analyze_file_complexity(filepath):
+def analyze_file_complexity(filepath, only: list = None):
     try:
         with open(filepath, "rb") as f:
             source = f.read()
@@ -319,6 +318,8 @@ def analyze_file_complexity(filepath):
                 name_node = node.child_by_field_name("name")
                 if name_node:
                     name       = get_text(source, name_node)
+                    if only is not None and name not in only:
+                        continue
                     start_line = node.start_point[0] + 1
                     end_line   = node.end_point[0] + 1
                     result     = analyze_function_complexity(filepath, name, start_line, end_line)
@@ -331,16 +332,24 @@ def analyze_file_complexity(filepath):
         return []
 
 
-def update_complexity_in_graph(filepath):
+def update_complexity_in_graph(filepath, only: list = None):
+    """
+    Analyse complexity and write it to the graph. When `only` is given,
+    just those functions are re-analysed, so unchanged functions don't
+    pay for another layer-2 LLM call.
+    """
     if 'generated_tests' in filepath:
         return []
     if os.path.basename(filepath).startswith('test_'):
         return []
+    if only is not None and not only:
+        return []
     from db import get_driver
     driver = get_driver()
 
-    print(f"  [Complexity] Analyzing: {filepath}")
-    results = analyze_file_complexity(filepath)
+    print(f"  [Complexity] Analyzing: {filepath}"
+          + (f" ({', '.join(only)})" if only else ""))
+    results = analyze_file_complexity(filepath, only)
 
     with driver.session() as session:
         for fn in results:

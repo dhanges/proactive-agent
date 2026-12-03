@@ -1,0 +1,1 @@
+{"fixed_function": "def canned():\n    return None", "complexity_after": "O(1)", "explanation": "Canned fake-provider fix.", "improvement_summary": "before: O(1) — after: O(1) — canned fixture"}

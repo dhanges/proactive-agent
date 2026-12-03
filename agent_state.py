@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from typing import Optional
 from enum import Enum
 
@@ -50,9 +51,27 @@ class AgentState:
     trigger_type: TriggerType
     trigger_file: str
     user_prompt: Optional[str] = None
+    # functions whose semantic body changed in this save (None = not known,
+    # e.g. a user prompt or a full scan — analyse the whole file)
+    changed_entities: Optional[list] = None
     issue_report: Optional[IssueReport] = None
     fix: Optional[str] = None
     complexity_after: Optional[str] = None
     validation_result: Optional[ValidationResult] = None
     retry_count: int = 0
     state: PipelineState = PipelineState.TRIGGERED
+    # who caused this run: the repo's git user.email for watch triggers, the
+    # X-Actor header for API calls; never empty
+    triggered_by: Optional[str] = "unknown"
+    # content hash of the file the Architect read; approval refuses if the
+    # file on disk no longer matches it
+    base_hash: Optional[str] = None
+    # id in proposed_fixes when the fix was queued for review
+    proposal_id: Optional[int] = None
+    # groups this run's rows in stage_timings
+    run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    # set when the run failed on an LLM provider error (auth, rate limit, network)
+    error: Optional[str] = None
+
+    def __post_init__(self):
+        self.triggered_by = (self.triggered_by or "").strip() or "unknown"

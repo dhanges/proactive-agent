@@ -1,0 +1,18 @@
+target-version = "py311"
+line-length = 100
+# old zip copy, and the intentionally buggy repos the agent fixes
+extend-exclude = ["proactive-agent-main", "sample_repo", "bench/repo"]
+
+[lint]
+# Errors only for now: syntax errors, undefined names, broken comparisons.
+# Widen to ["E", "F", "I"] once the Phase A work is committed.
+select = ["E9", "F63", "F7", "F82"]
+
+[lint.isort]
+known-first-party = [
+    "actor", "agent_state", "analyst_agent", "api", "architect_agent", "bench", "cli",
+    "commit_tool", "complexity_analyzer", "crawler", "db", "fsutil",
+    "fixes", "graph_writer", "hashing", "ignore", "ledger", "limits", "llm",
+    "orchestrator", "parser", "resolver", "sandbox", "sql_guard", "test_generator", "timings",
+    "validation_agent", "watcher",
+]

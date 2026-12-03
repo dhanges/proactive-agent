@@ -1,10 +1,6 @@
 import os
-import re
-from dotenv import load_dotenv
-from openai import OpenAI
-
-load_dotenv()
-client = OpenAI()
+from llm import complete, strip_fences
+from fsutil import match_owner
 
 
 def get_tests_dir(filepath: str) -> str:
@@ -30,6 +26,7 @@ def get_test_file(filepath: str) -> str:
 def generate_tests_for_file(filepath: str) -> str:
     tests_dir = get_tests_dir(filepath)
     os.makedirs(tests_dir, exist_ok=True)
+    match_owner(tests_dir, os.path.dirname(tests_dir))
 
     with open(filepath, "r") as f:
         source_code = f.read()
@@ -71,39 +68,28 @@ Otherwise just import the functions directly — pytest discovers tests without 
 Respond with ONLY valid Python code. No markdown, no backticks, no explanation.
 """
 
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=2000,
-        temperature=0.1,
-        messages=[{"role": "user", "content": prompt}]
-    )
-
-    test_code = response.choices[0].message.content
-    test_code = re.sub(r'```python|```', '', test_code).strip()
+    test_code = strip_fences(
+        complete("testgen", prompt, max_tokens=2000, temperature=0.1).text)
 
     with open(test_path, "w") as f:
         f.write(test_code)
+    match_owner(test_path, tests_dir)
 
     print(f"  [TestGen] Tests written to: {test_path}")
     return test_path
 
 
-def generate_tests_for_repo(directory: str):
+def generate_tests_for_repo(directory: str, only: list = None):
     """
-    Generate tests for every Python file in a directory.
-    Called by crawler during Phase 4.
-    Skips test files, __init__.py, and generated_tests directories.
+    Generate tests for Python files in a directory. Called by crawler during
+    Phase 4. With `only`, tests are (re)generated just for those files plus
+    any file that has no test file yet.
     """
-    for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs
-                   if not d.startswith('.')
-                   and d not in ('venv', 'generated_tests', '__pycache__')]
-        for file in files:
-            if not file.endswith('.py'):
-                continue
-            if file.startswith('test_'):
-                continue
-            if file == '__init__.py':
-                continue
-            filepath = os.path.join(root, file)
-            generate_tests_for_file(filepath)
+    from ignore import find_source_files
+    for filepath in find_source_files(directory):
+        if os.path.basename(filepath) == '__init__.py':
+            continue
+        if only is not None and filepath not in only \
+                and os.path.exists(get_test_file(filepath)):
+            continue
+        generate_tests_for_file(filepath)

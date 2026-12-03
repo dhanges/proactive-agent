@@ -1,0 +1,12 @@
+#match: FILE: text_stats\.py\s
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from text_stats import word_count
+
+
+def test_word_count_empty():
+    assert word_count('') == {}
+
+
+def test_word_count_repeats():
+    assert word_count('a b a') == {'a': 2, 'b': 1}

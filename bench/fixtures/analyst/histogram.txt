@@ -1,0 +1,2 @@
+#match: FILE: \S*/histogram\.py\s
+{"issue_found": false}

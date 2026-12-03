@@ -1,0 +1,24 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# vcs, environments, caches
+.git
+.github
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# old zip copy and archives
+proactive-agent-main/
+*.zip
+
+# agent output and local data
+generated_tests/
+.proactive/
+.DS_Store

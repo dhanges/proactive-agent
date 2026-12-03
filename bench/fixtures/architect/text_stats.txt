@@ -1,0 +1,7 @@
+#match: Entity: word_count \(
+{
+  "fixed_function": "def word_count(text):\n    \"\"\"How many times each lower-cased, whitespace-separated word appears.\"\"\"\n    counts = {}\n    for word in text.lower().split():\n        counts[word] = counts.get(word, 0) + 1\n    return counts\n",
+  "complexity_after": "O(n)",
+  "explanation": "Count words without raising KeyError on new words.",
+  "improvement_summary": "before: O(n) \u2014 after: O(n)"
+}

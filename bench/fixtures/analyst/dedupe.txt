@@ -1,0 +1,14 @@
+#match: FILE: (?P<file>\S*/dedupe\.py)\s
+{
+  "issue_found": true,
+  "issue_type": "complexity",
+  "goal": "Find duplicates in linear time with the same output order.",
+  "description": "Nested loops compare every pair of items, plus a linear 'not in duplicates' scan: O(n^2).",
+  "entities_involved": [
+    "find_duplicates"
+  ],
+  "affected_file": "${file}",
+  "line_start": 1,
+  "line_end": 8,
+  "complexity_before": "O(n^2)"
+}

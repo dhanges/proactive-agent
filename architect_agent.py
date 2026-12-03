@@ -1,11 +1,7 @@
-import re
 import json
-from dotenv import load_dotenv
-from openai import OpenAI
+import difflib
 from db import get_driver
-
-load_dotenv()
-client = OpenAI()
+from llm import complete, strip_fences
 
 
 def get_entity_context(entity_name: str, filepath: str) -> dict:
@@ -133,6 +129,7 @@ CONSTRAINTS:
 - Do not simplify or stub out functionality to achieve better complexity.
 - If a function prints output, the fix must print identical output.
 - Do not change the function signature unless absolutely necessary
+- Keep the function's decorators exactly as they are; the source above starts at the first decorator and fixed_function replaces it from there
 - Do not add imports inside the function
 - complexity_after must use standard Big-O notation
 - If the fix requires a new import, add it to explanation so it can be handled separately
@@ -160,22 +157,12 @@ def apply_fix_to_file(filepath: str, start_line: int,
     return new_content
 
 
-def generate_diff(original: str, fixed: str,
-                  start_line: int, end_line: int) -> str:
-    """Generate a simple unified diff string for the audit ledger."""
-    original_lines = original.splitlines(keepends=True)
-    fixed_lines    = fixed.splitlines(keepends=True)
-
-    diff_lines = []
-    diff_lines.append(f"@@ -{start_line},{end_line - start_line + 1} @@\n")
-
-    for line in original_lines[start_line - 1:end_line]:
-        diff_lines.append(f"- {line}")
-
-    for line in fixed_lines[start_line - 1:end_line]:
-        diff_lines.append(f"+ {line}")
-
-    return "".join(diff_lines)
+def generate_diff(original: str, fixed: str, filepath: str = "") -> str:
+    """Unified diff of the whole file for the audit ledger."""
+    return "".join(difflib.unified_diff(
+        original.splitlines(keepends=True),
+        fixed.splitlines(keepends=True),
+        fromfile=f"a/{filepath}", tofile=f"b/{filepath}"))
 
 
 def architect_agent(state) -> object:
@@ -205,6 +192,13 @@ def architect_agent(state) -> object:
 
     primary_context = all_context[0]
 
+    # Splice at the function's real boundaries from the graph. The analyst's
+    # line numbers are typed by an LLM and can cover only part of the
+    # function, which left half the old body behind after the replacement.
+    if primary_context.get("start_line") and primary_context.get("end_line"):
+        issue.line_start = primary_context["start_line"]
+        issue.line_end   = primary_context["end_line"]
+
     # read source code
     function_source = read_function_source(
         issue.affected_file, issue.line_start, issue.line_end)
@@ -223,16 +217,10 @@ def architect_agent(state) -> object:
         issue, primary_context, function_source, full_file, previous_error)
 
 
-    print(f"  [Architect] Sending to GPT-4o...")
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=2000,
-        temperature=0.1,
-        messages=[{"role": "user", "content": prompt}]
-    )
-
-    response_text = response.choices[0].message.content
-    clean = re.sub(r'```json|```', '', response_text).strip()
+    print(f"  [Architect] Requesting fix...")
+    response_text = complete("architect", prompt,
+                             max_tokens=2000, temperature=0.1).text
+    clean = strip_fences(response_text)
 
     try:
         result = json.loads(clean)
@@ -251,14 +239,17 @@ def architect_agent(state) -> object:
 
     # generate diff for audit ledger
     original_content = read_full_file(issue.affected_file)
+    # what the fix was computed from; approval refuses if the file has moved on
+    # (bytes, like the check at approval; text mode would rewrite CRLF)
+    from hashing import file_hash
+    state.base_hash = file_hash(issue.affected_file)
     new_content      = apply_fix_to_file(
         issue.affected_file,
         issue.line_start,
         issue.line_end,
         fixed_function
     )
-    diff = generate_diff(original_content, new_content,
-                         issue.line_start, issue.line_end)
+    diff = generate_diff(original_content, new_content, issue.affected_file)
 
     # write to state 
     state.fix             = new_content

@@ -1,0 +1,14 @@
+#match: FILE: (?P<file>\S*/text_stats\.py)\s
+{
+  "issue_found": true,
+  "issue_type": "bug",
+  "goal": "Count words without raising KeyError on new words.",
+  "description": "counts[word] += 1 raises KeyError the first time a word is seen: word_count('a') raises instead of returning {'a': 1}.",
+  "entities_involved": [
+    "word_count"
+  ],
+  "affected_file": "${file}",
+  "line_start": 1,
+  "line_end": 6,
+  "complexity_before": "O(n)"
+}

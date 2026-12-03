@@ -171,6 +171,19 @@
   .scrollbar-style::-webkit-scrollbar-track { background: transparent; }
   .scrollbar-style::-webkit-scrollbar-thumb { background: var(--border-hi); border-radius: 2px; }
   .error-msg { color: var(--red); font-size: 11px; padding: 6px 0; }
+  /* PENDING FIXES PANEL */
+  .fix-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .fix-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .fix-id { color: var(--purple); font-weight: 600; }
+  .fix-file { color: var(--text); word-break: break-all; }
+  .fix-meta { font-size: 11px; color: var(--text-sec); }
+  .fix-desc { font-size: 12px; color: var(--text-sec); }
+  .fix-diff { background: var(--bg1); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; font-size: 11.5px; line-height: 1.5; overflow-x: auto; white-space: pre; margin: 0; max-height: 360px; overflow-y: auto; }
+  .fix-diff .add { color: var(--green); } .fix-diff .del { color: var(--red); } .fix-diff .hunk { color: var(--purple); } .fix-diff .ctx { color: var(--text-dim); }
+  .fix-actions { display: flex; gap: 8px; }
+  .fix-empty { color: var(--text-dim); font-size: 12px; }
+  .nav-badge { margin-left: auto; background: var(--amber-dim); color: var(--amber); border-radius: 10px; padding: 0 7px; font-size: 10px; }
+  .nav-badge:empty { display: none; }
 </style>
 </head>
 <body>
@@ -196,6 +209,8 @@
     <div class="nav-item" data-panel="logs"><span class="ni">≡</span> audit logs</div>
     <div class="nav-item" data-panel="sql"><span class="ni">⌥</span> sql query</div>
     <div class="nav-item" data-panel="prompt"><span class="ni">⌘</span> prompt</div>
+    <div class="nav-item" data-panel="fixes"><span class="ni">✓</span> pending fixes <span class="nav-badge" id="fixes-badge"></span></div>
+    <div class="nav-item" data-panel="conflicts"><span class="ni">⑂</span> conflicts</div>
     <div class="nav-item" data-panel="report"><span class="ni">⬡</span> report</div>
     <div class="sidebar-section">system</div>
     <div class="nav-item" data-panel="status"><span class="ni">◎</span> db status</div>
@@ -370,6 +385,47 @@
 
     </div>
   </div>
+
+    <!-- PENDING FIXES PANEL -->
+    <div class="panel" id="panel-fixes">
+      <div class="panel-header">
+        <span style="color:var(--purple);font-size:14px;">✓</span>
+        <span class="panel-title">pending fixes</span>
+        <span class="panel-sub" id="fixes-count">validated fixes waiting for review</span>
+      </div>
+      <div class="panel-body scrollbar-style">
+        <div class="scan-row">
+          <input class="term-input" id="fixes-actor" style="max-width:320px;"
+                 placeholder="your name or email (recorded as decided_by)" autocomplete="off">
+          <button class="btn btn-ghost" id="btn-refresh-fixes">↺ refresh</button>
+        </div>
+        <div id="fixes-list" style="display:flex;flex-direction:column;gap:12px;"></div>
+      </div>
+    </div>
+
+    <!-- CONFLICTS PANEL -->
+    <div class="panel" id="panel-conflicts">
+      <div class="panel-header">
+        <span style="color:var(--purple);font-size:14px;">⑂</span>
+        <span class="panel-title">branch conflicts</span>
+        <span class="panel-sub" id="conflicts-sub">functions two branches both change (read-only)</span>
+      </div>
+      <div class="panel-body scrollbar-style">
+        <div class="scan-row">
+          <input class="term-input" id="conflicts-a" style="max-width:160px;" placeholder="branch a" autocomplete="off">
+          <input class="term-input" id="conflicts-b" style="max-width:160px;" placeholder="branch b" autocomplete="off">
+          <input class="term-input" id="conflicts-base" style="max-width:120px;" placeholder="base" value="main" autocomplete="off">
+          <input class="term-input" id="conflicts-path" placeholder="repo path (default: the API's working directory)" autocomplete="off">
+          <button class="btn btn-primary" id="btn-conflicts">check</button>
+        </div>
+        <div class="log-table-wrap">
+          <table class="log-table">
+            <thead><tr><th>kind</th><th>file</th><th>function</th><th>detail</th></tr></thead>
+            <tbody id="conflicts-body"><tr><td colspan="4">enter two branches and press check</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
 
     <!-- STATUS PANEL -->
     <div class="panel" id="panel-status">
@@ -1025,8 +1081,130 @@ async function fetchStatus() {
 document.getElementById('btn-refresh-status').addEventListener('click', fetchStatus);
 document.querySelector('[data-panel="status"]').addEventListener('click', fetchStatus);
 
+// ═══════════════════════════════════════════════════════
+// PENDING FIXES
+// Validated fixes wait in proposed_fixes until approved or rejected.
+// The reviewer's name is sent as X-Actor and recorded as decided_by.
+// ═══════════════════════════════════════════════════════
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const fixesActor = document.getElementById('fixes-actor');
+try { fixesActor.value = localStorage.getItem('proactive-actor') || ''; } catch (e) {}
+fixesActor.addEventListener('change', () => {
+  try { localStorage.setItem('proactive-actor', fixesActor.value.trim()); } catch (e) {}
+});
+
+function renderDiff(diff) {
+  return (diff || '(no diff recorded)').split('\n').map(line => {
+    const cls = line.startsWith('@@') ? 'hunk'
+      : (line.startsWith('+') && !line.startsWith('+++')) ? 'add'
+      : (line.startsWith('-') && !line.startsWith('---')) ? 'del' : 'ctx';
+    return `<span class="${cls}">${escHtml(line)}</span>`;
+  }).join('\n');
+}
+
+async function fetchFixes() {
+  const list = document.getElementById('fixes-list');
+  try {
+    const res = await fetch('/api/fixes?status=pending');
+    const json = await res.json();
+    const items = json.data || [];
+    document.getElementById('fixes-badge').textContent = items.length || '';
+    document.getElementById('fixes-count').textContent =
+      items.length ? `${items.length} waiting for review` : 'nothing waiting for review';
+    if (!list) return;
+    if (!items.length) { list.innerHTML = '<div class="fix-empty">No pending fixes.</div>'; return; }
+    list.innerHTML = items.map(p => `
+      <div class="fix-card">
+        <div class="fix-head">
+          <span class="fix-id">#${p.id}</span>
+          <span class="fix-file">${escHtml(p.affected_file)}</span>
+          <span class="fix-meta">[${escHtml(p.entity)}] ${escHtml(p.issue_type)}
+            ${escHtml(p.complexity_before || '')} → ${escHtml(p.complexity_after || '')}</span>
+        </div>
+        <div class="fix-meta">tests ${p.tests_passed}/${p.tests_run} · retries ${p.retry_count}
+          · triggered by ${escHtml(p.triggered_by)} · ${escHtml((p.created_at || '').replace('T', ' ').slice(0, 16))}</div>
+        <div class="fix-desc">${escHtml(p.issue_description || '')}</div>
+        <pre class="fix-diff">${renderDiff(p.diff)}</pre>
+        <div class="fix-actions">
+          <button class="btn btn-primary" data-fix="${p.id}" data-action="approve">✓ approve</button>
+          <button class="btn btn-danger" data-fix="${p.id}" data-action="reject">✕ reject</button>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    console.error('fetchFixes error:', e);
+  }
+}
+
+async function decideFix(id, action) {
+  let body;
+  if (action === 'reject') {
+    const reason = prompt(`Reason for rejecting #${id} (optional):`);
+    if (reason === null) return;
+    body = JSON.stringify({ reason: reason.trim() || null });
+  }
+  const res = await fetch(`/api/fixes/${id}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Actor': fixesActor.value.trim() || 'unknown' },
+    body,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (res.status === 409) {
+    addFeedEntry('warn', `proposal #${id}: ${escHtml(json.message || 'conflict')}`);
+    alert(`#${id} was not ${action}d: ${json.message || 'conflict'}`);
+  } else if (!res.ok) {
+    alert(`#${id}: ${json.message || res.statusText}`);
+  }
+  fetchFixes();
+}
+
+document.getElementById('fixes-list').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-fix]');
+  if (btn) decideFix(btn.dataset.fix, btn.dataset.action);
+});
+document.getElementById('btn-refresh-fixes').addEventListener('click', fetchFixes);
+document.querySelector('[data-panel="fixes"]').addEventListener('click', fetchFixes);
+setInterval(fetchFixes, 15000);
+
+// ── Branch conflicts ──────────────────────────────────
+async function checkConflicts() {
+  const val = id => document.getElementById(id).value.trim();
+  const body = document.getElementById('conflicts-body');
+  const sub = document.getElementById('conflicts-sub');
+  if (!val('conflicts-a') || !val('conflicts-b')) {
+    sub.textContent = 'enter both branches';
+    return;
+  }
+  const params = new URLSearchParams({ a: val('conflicts-a'), b: val('conflicts-b'),
+                                       base: val('conflicts-base') || 'main' });
+  if (val('conflicts-path')) params.set('path', val('conflicts-path'));
+  sub.textContent = 'checking…';
+  try {
+    const json = await (await fetch(`/api/conflicts?${params}`)).json();
+    if (json.status !== 'ok') {
+      sub.textContent = json.message || 'error';
+      body.innerHTML = '';
+      return;
+    }
+    sub.textContent = `${json.conflicts.length} conflict(s) between ${json.a} and ${json.b} (base ${json.base})`;
+    body.innerHTML = json.conflicts.length ? json.conflicts.map(c => `
+      <tr>
+        <td style="color:${c.kind === 'direct' ? 'var(--red)' : 'var(--amber)'}">${escHtml(c.kind)}</td>
+        <td>${escHtml(c.file)}</td>
+        <td>${escHtml(c.function)}</td>
+        <td>${escHtml(c.detail)}</td>
+      </tr>`).join('') : '<tr><td colspan="4">no conflicts</td></tr>';
+  } catch (e) {
+    sub.textContent = 'request failed';
+    console.error('checkConflicts error:', e);
+  }
+}
+document.getElementById('btn-conflicts').addEventListener('click', checkConflicts);
+
 // ── Initial loads ─────────────────────────────────────
 fetchStatus();
+fetchFixes();
 </script>
 </body>
 </html>

@@ -1,157 +1,86 @@
+import ast
 import os
-import shutil
-import tempfile
-from sandbox import run_in_sandbox
+import re
+
+import sandbox
+import timings
 from test_generator import get_test_file
 from agent_state import ValidationResult
 
 
-def prepare_sandbox_package(original_filepath: str,
-                             new_file_content: str,
-                             test_file: str) -> str:
+# "test_utils.py::test_average_empty PASSED   [ 16%]" (pytest -v result lines)
+_RESULT_LINE = re.compile(
+    r"^\S+?::(?P<name>\S+)\s+(?P<status>PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)\b")
+
+
+def _empty_run() -> dict:
+    return {"passed": False, "tests_run": 0, "tests_passed": 0,
+            "passing_tests": set(), "failing_tests": set(),
+            "collection_error": True}
+
+
+def parse_pytest_output(output: str) -> dict:
     """
-    Creates a temp directory with:
-    - The fixed file (new_file_content replaces the original)
-    - The test file
-    - Any other .py files in the same directory (dependencies)
-    Returns the temp directory path.
+    Per-test results from `pytest -v` output, keyed by bare test name.
+    Names come from the -v result lines, not the short summary, so a
+    "FAILED x::test_a - NameError: ..." suffix never becomes part of the name.
+    collection_error is True when pytest could not import the test module
+    (e.g. the fixed file has a SyntaxError): no test results exist then, and
+    that must never count as "no regressions".
     """
-    tmp_dir = tempfile.mkdtemp(dir='/tmp')
-
-    # copy all Python source files from the repo directory
-    source_dir = os.path.dirname(original_filepath)
-    for fname in os.listdir(source_dir):
-        if fname.endswith('.py') and not fname.startswith('test_'):
-            src = os.path.join(source_dir, fname)
-            dst = os.path.join(tmp_dir, fname)
-            shutil.copy2(src, dst)
-
-    # overwrite the fixed file with new content
-    filename   = os.path.basename(original_filepath)
-    fixed_path = os.path.join(tmp_dir, filename)
-    with open(fixed_path, "w") as f:
-        f.write(new_file_content)
-
-    # copy the test file
-    test_filename = os.path.basename(test_file)
-    test_dst      = os.path.join(tmp_dir, test_filename)
-    shutil.copy2(test_file, test_dst)
-
-    return tmp_dir
+    passing, failing = set(), set()
+    collection_error = False
+    for raw in output.splitlines():
+        line = raw.strip()
+        m = _RESULT_LINE.match(line)
+        if m:
+            if m["status"] in ("PASSED", "XFAIL"):
+                passing.add(m["name"])
+            elif m["status"] in ("FAILED", "ERROR", "XPASS"):
+                failing.add(m["name"])
+            continue
+        if (line.startswith("ERROR collecting") or "error during collection" in line
+                or "errors during collection" in line
+                or (line.startswith("ERROR ") and "::" not in line)):
+            collection_error = True
+    return {"tests_run": len(passing) + len(failing),
+            "tests_passed": len(passing),
+            "passing_tests": passing,
+            "failing_tests": failing,
+            "collection_error": collection_error}
 
 
-def prepare_baseline_package(original_filepath: str,
-                              test_file: str) -> str:
+def run_tests_in_sandbox(package_dir: str, test_relpath: str, timeout: int = None) -> dict:
     """
-    Creates a temp directory with the ORIGINAL (unfixed) file.
-    Used to establish which tests were already failing before the fix.
+    Run pytest on a sandbox package (see sandbox.run_pytest) and parse the
+    per-test results. A run that timed out never counts as passed.
     """
-    tmp_dir = tempfile.mkdtemp(dir='/tmp')
-
-    source_dir = os.path.dirname(original_filepath)
-    for fname in os.listdir(source_dir):
-        if fname.endswith('.py') and not fname.startswith('test_'):
-            src = os.path.join(source_dir, fname)
-            dst = os.path.join(tmp_dir, fname)
-            shutil.copy2(src, dst)
-
-    # copy the test file
-    test_filename = os.path.basename(test_file)
-    test_dst      = os.path.join(tmp_dir, test_filename)
-    shutil.copy2(test_file, test_dst)
-
-    return tmp_dir
+    raw = sandbox.run_pytest(package_dir, test_relpath, timeout=timeout)
+    if raw["output"] is None:
+        return {**_empty_run(), "output": None, "error": raw["error"], "timed_out": False}
+    parsed = parse_pytest_output(raw["output"])
+    return {
+        "passed":    (not raw["timed_out"] and not parsed["collection_error"]
+                      and not parsed["failing_tests"] and bool(parsed["passing_tests"])),
+        "output":    raw["output"],
+        "error":     raw["error"],
+        "timed_out": raw["timed_out"],
+        **parsed,
+    }
 
 
-def run_tests_in_sandbox(tmp_dir: str, test_filename: str) -> dict:
-    """
-    Runs pytest inside a Docker container.
-    Returns dict with passed, output, tests_run, tests_passed,
-    and failing_tests (set of test names that failed).
-    """
-    import docker
-    client = docker.from_env()
+def find_regressions(baseline: dict, fixed: dict) -> set:
+    """Tests that passed on the original file but do not pass on the fixed one."""
+    return baseline["passing_tests"] - fixed["passing_tests"]
 
+
+def check_syntax(source: str, filename: str = "<fix>"):
+    """None if source parses as Python, else a one-line error description."""
     try:
-        output = client.containers.run(
-            image="python:3.11-slim",
-            command=(
-                f"sh -c 'pip install pytest -q 2>/dev/null && "
-                f"pytest {test_filename} -v --tb=short || true'"
-            ),
-            volumes={tmp_dir: {"bind": "/code", "mode": "rw"}},
-            working_dir="/code",
-            detach=False,
-            stdout=True,
-            stderr=True,
-            remove=True,
-            mem_limit="256m",
-            network_mode="bridge"
-        )
-
-        output_str = (output.decode("utf-8")
-                      if isinstance(output, bytes) else str(output))
-
-        passed        = 0
-        failed        = 0
-        failing_tests = set()
-
-        for line in output_str.split('\n'):
-            # collect names of failing tests e.g. "FAILED test_utils.py::test_get_first_empty"
-            if line.strip().startswith('FAILED'):
-                parts = line.strip().split('::')
-                if len(parts) >= 2:
-                    failing_tests.add(parts[-1].strip())
-
-            if ' passed' in line or ' failed' in line or ' error' in line:
-                parts = line.strip().split()
-                for i, part in enumerate(parts):
-                    if part in ('passed,', 'passed'):
-                        try:
-                            passed = int(parts[i - 1])
-                        except (ValueError, IndexError):
-                            pass
-                    if part in ('failed,', 'failed', 'error,', 'error'):
-                        try:
-                            failed += int(parts[i - 1])
-                        except (ValueError, IndexError):
-                            pass
-
-        total          = passed + failed
-        overall_passed = failed == 0 and passed > 0
-
-        return {
-            "passed":        overall_passed,
-            "output":        output_str,
-            "error":         None,
-            "tests_run":     total,
-            "tests_passed":  passed,
-            "failing_tests": failing_tests
-        }
-
-    except docker.errors.ContainerError as e:
-        error_output = e.stderr.decode("utf-8") if e.stderr else str(e)
-        return {
-            "passed":        False,
-            "output":        error_output,
-            "error":         error_output,
-            "tests_run":     0,
-            "tests_passed":  0,
-            "failing_tests": set()
-        }
-
-    except Exception as e:
-        return {
-            "passed":        False,
-            "output":        None,
-            "error":         str(e),
-            "tests_run":     0,
-            "tests_passed":  0,
-            "failing_tests": set()
-        }
-
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        ast.parse(source, filename=filename)
+        return None
+    except SyntaxError as e:
+        return f"{type(e).__name__}: {e.msg} (line {e.lineno})"
 
 
 def validation_agent(state) -> object:
@@ -186,14 +115,33 @@ def validation_agent(state) -> object:
 
     print(f"  [Validator] Using test file: {test_file}")
 
+    # a fix that isn't valid Python can't pass; fail fast without Docker and
+    # hand the error to the Architect for the retry
+    syntax_error = check_syntax(state.fix, state.issue_report.affected_file)
+    if syntax_error:
+        print(f"  [Validator] FAILED — fix is not valid Python: {syntax_error}")
+        state.validation_result = ValidationResult(
+            passed=False,
+            sandbox_output=f"Fixed file does not parse: {syntax_error}",
+            error_message=syntax_error,
+        )
+        return state
+
     # ── Run 1: Baseline (original file) ──────────────────────────
     print(f"  [Validator] Running baseline (original file)...")
-    baseline_dir = prepare_baseline_package(
-        original_filepath=state.issue_report.affected_file,
-        test_file=test_file
-    )
-    test_filename    = os.path.basename(test_file)
-    baseline_result  = run_tests_in_sandbox(baseline_dir, test_filename)
+    with timings.stage(state.run_id, "validate_baseline", attempt=state.retry_count):
+        try:
+            baseline_dir, test_relpath = sandbox.build_package(
+                state.issue_report.affected_file, test_file)
+        except sandbox.SandboxTooLarge as e:
+            baseline_dir, too_large = None, e
+        if baseline_dir is not None:
+            baseline_result = run_tests_in_sandbox(baseline_dir, test_relpath)
+    if baseline_dir is None:
+        print(f"  [Validator] FAILED — {too_large}")
+        state.validation_result = ValidationResult(
+            passed=False, sandbox_output=str(too_large), error_message=str(too_large))
+        return state
     baseline_failing = baseline_result["failing_tests"]
 
     print(f"  [Validator] Baseline: "
@@ -206,18 +154,24 @@ def validation_agent(state) -> object:
 
     # ── Run 2: Fixed file ─────────────────────────────────────────
     print(f"  [Validator] Running tests on fixed file...")
-    fixed_dir = prepare_sandbox_package(
-        original_filepath=state.issue_report.affected_file,
-        new_file_content=state.fix,
-        test_file=test_file
-    )
-    fixed_result  = run_tests_in_sandbox(fixed_dir, test_filename)
-    fixed_failing = fixed_result["failing_tests"]
+    with timings.stage(state.run_id, "validate_fixed", attempt=state.retry_count):
+        fixed_dir, test_relpath = sandbox.build_package(
+            state.issue_report.affected_file, test_file, new_content=state.fix)
+        fixed_result = run_tests_in_sandbox(fixed_dir, test_relpath)
 
-    # ── Compare: regressions = tests that passed before but fail now ──
-    regressions = fixed_failing - baseline_failing
+    # ── Compare: regressions = tests that passed before but don't pass now
+    # (failing, erroring, or missing because the module no longer imports)
+    regressions = find_regressions(baseline_result, fixed_result)
 
-    if regressions:
+    if fixed_result.get("timed_out"):
+        print(f"  [Validator] Tests on the fixed file timed out")
+        regressions = regressions or {"<timeout>"}
+        overall_passed = False
+    elif fixed_result["collection_error"]:
+        print(f"  [Validator] Test module failed to import against the fixed file")
+        regressions = regressions or {"<collection error>"}
+        overall_passed = False
+    elif regressions:
         print(f"  [Validator] REGRESSIONS detected: {', '.join(regressions)}")
         overall_passed = False
     elif fixed_result["tests_passed"] == 0 and fixed_result["tests_run"] == 0:

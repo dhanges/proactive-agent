@@ -1,0 +1,12 @@
+#match: FILE: pairs\.py\s
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pairs import has_pair_with_sum
+
+
+def test_pair_found():
+    assert has_pair_with_sum([1, 4, 6], 10)
+
+
+def test_pair_missing():
+    assert not has_pair_with_sum([1, 2], 10)

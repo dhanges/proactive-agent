@@ -1,0 +1,7 @@
+#match: Entity: is_leap_year \(
+{
+  "fixed_function": "def is_leap_year(year):\n    \"\"\"True if `year` is a leap year in the Gregorian calendar.\"\"\"\n    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)\n",
+  "complexity_after": "O(1)",
+  "explanation": "Treat years divisible by 400 as leap years.",
+  "improvement_summary": "before: O(1) \u2014 after: O(1)"
+}

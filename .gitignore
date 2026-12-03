@@ -3,3 +3,9 @@ venv/
 __pycache__/
 *.pyc
 .DS_Store
+.venv/
+.pytest_cache/
+.ruff_cache/
+proactive-agent-main/
+*.zip
+generated_tests/
