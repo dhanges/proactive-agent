@@ -221,10 +221,11 @@ def test_exit_code(targets, monkeypatch):
 
 # ── config and CLI ───────────────────────────────────────────────────────
 
-def test_testgen_and_architect_use_different_providers(monkeypatch):
+def test_testgen_and_architect_use_different_models(monkeypatch):
     monkeypatch.delenv("MODEL_TESTGEN", raising=False)
     monkeypatch.delenv("MODEL_ARCHITECT", raising=False)
-    assert llm.model_for("testgen")["provider"] != llm.model_for("architect")["provider"]
+    testgen, architect = llm.model_for("testgen"), llm.model_for("architect")
+    assert (testgen["provider"], testgen["model"]) != (architect["provider"], architect["model"])
 
 
 def test_cli_bench_fake_calls_the_bench(monkeypatch):

@@ -9,7 +9,7 @@ It is triggered by any file save. Its every action is permanently logged with fu
 ![Architecture](proactive-agent.png)
 ## Quickstart
  
-**Prerequisites:** Docker, Docker Compose, an OpenAI API key, and an Anthropic API key (the test generator uses a different provider from the Architect; see [Models](#models)).
+**Prerequisites:** Docker, Docker Compose, and an OpenAI API key.
  
 ```bash
 # 1. Clone the repo
@@ -18,7 +18,7 @@ cd proactive-agent
  
 # 2. Add your API key
 cp .env.example .env
-# edit .env and add your OPENAI_API_KEY and ANTHROPIC_API_KEY
+# edit .env and add your OPENAI_API_KEY
  
 # 3. Build the sandbox image once, before first use (needs network)
 make sandbox-image
@@ -141,7 +141,7 @@ The web dashboard at `http://localhost:8000` has these panels:
 | AST Parser | tree-sitter |
 | Structure DB | Neo4j 5 |
 | Audit Ledger | PostgreSQL 15 |
-| LLM | OpenAI or Anthropic, per agent (`models.yaml`; default GPT-4o, test generator on Anthropic) |
+| LLM | OpenAI or Anthropic, per agent (`models.yaml`; default GPT-4o, test generator GPT-4.1) |
 | File Watcher | watchdog |
 | Sandbox | Docker (ephemeral, no network, read-only, time-limited containers) |
 | API | FastAPI + Uvicorn |
@@ -200,8 +200,8 @@ Prompt constraints reduce false positives but do not eliminate them. For example
 **The API container runs as root with the host Docker socket mounted**
 This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 
-**Generated tests can still be wrong**
-By default the tests come from a different provider than the fix (Anthropic for the test generator, OpenAI for the Architect, in `models.yaml`), so one model's misunderstanding does not write both the fix and the test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a generated test can still be wrong. The bench judges fixes with held-out tests the agent never sees.
+**Tests and fixes come from models of the same provider**
+The test generator uses a different model than the Architect (GPT-4.1 and GPT-4o, both OpenAI, in `models.yaml`), but they are not independent: a shared blind spot can produce a wrong fix and a generated test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees.
 
 **Docker-in-Docker path constraints**
 The sandbox runs via the host Docker socket. Temp files must be in /tmp (shared between the API container and host). Files in other container-only paths are not visible to sandbox containers.
@@ -309,7 +309,7 @@ ORDER BY timestamp DESC;
 
 Each agent's model is set in `models.yaml` (providers: `openai`, `anthropic`) and can be overridden per run with `MODEL_<AGENT>=provider:model`, e.g. `MODEL_ARCHITECT=anthropic:claude-opus-5-5`. Every call goes through `llm.py`, which streams and logs time to first token, total latency and token usage. `LLM_DAILY_TOKEN_BUDGET` caps daily token spend (0 = unlimited).
 
-By default every agent uses OpenAI GPT-4o except the test generator, which uses Anthropic (`claude-sonnet-5-5`), so the tests that judge a fix come from a different provider than the fix. Without an Anthropic key, set `MODEL_TESTGEN=openai:gpt-4o` to go back to one provider.
+By default every agent uses OpenAI GPT-4o except the test generator, which uses GPT-4.1, so the tests a fix is validated against come from a different model than the fix.
 
 For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that returns `tests/fixtures/llm/canned/<agent>.txt` verbatim; a missing fixture raises instead of improvising. A fixture set can instead hold a folder per agent whose files start with a `#match: <regex>` line, and the first file whose regex matches the prompt answers. The bench's fake fixtures (`bench/fixtures/`) work this way. Unit tests cannot reach a real model: the OpenAI and Anthropic adapters are blocked in `tests/conftest.py`.
 

@@ -141,7 +141,7 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 
 - Agents call `complete(agent, prompt)`; no agent imports a vendor SDK.
 - Providers: OpenAI and Anthropic, both streamed, plus `fake` for tests: `fake:<set>` returns `tests/fixtures/llm/<set>/<agent>.txt` verbatim (directory overridable with `FAKE_LLM_DIR`). If `<set>/<agent>/` is a folder instead, each file in it starts with `#match: <regex>`, and the first file (by name) whose regex matches the prompt answers, with `${name}` replaced by the regex's named groups. `FakeFixtureMissing` is raised when nothing matches.
-- `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime. By default everything runs on OpenAI GPT-4o except `testgen`, which runs on Anthropic, so the tests that validate a fix come from a different provider than the fix.
+- `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime. By default everything runs on OpenAI GPT-4o except `testgen`, which runs on GPT-4.1, so the tests that validate a fix come from a different model than the fix.
 - Each call logs time to first token, total latency, and input and output tokens.
 - `LLM_DAILY_TOKEN_BUDGET` (0 = unlimited) stops all calls once the day's total is reached (`BudgetExceeded`).
 
@@ -201,5 +201,5 @@ With `--fake`, the analyst, architect, testgen and complexity agents use the rou
 - **Python only.** Only `.py` files are parsed.
 - **The sandbox ignores the target repo's own pytest config and conftest.py.** Tests that depend on the repo's fixtures or pytest plugins won't run there.
 - **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
-- **Generated tests can still be wrong.** By default `testgen` and `architect` use different providers, so one model's misunderstanding does not write both the fix and the test that accepts it. Tests are asked to check intended behaviour, and the baseline run filters out tests that were already wrong, but a generated test can still be wrong. The bench judges fixes with held-out tests instead.
+- **Tests and fixes come from models of the same provider.** `testgen` (GPT-4.1) and `architect` (GPT-4o) are different OpenAI models, not independent ones, so a shared blind spot can produce a wrong fix and a generated test that accepts it. The baseline run filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees.
 - **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them. The bench includes two decoys to measure this and reports how many were flagged.
