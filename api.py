@@ -134,6 +134,12 @@ Prompt: "{prompt}"
 
     return files
 # Routes 
+@app.get("/health")
+def health():
+    """Liveness only: no database calls, so it answers whenever the app is up."""
+    return {"status": "ok"}
+
+
 @app.get("/")
 def serve_ui():
     return FileResponse("proactive_agent_ui.html")

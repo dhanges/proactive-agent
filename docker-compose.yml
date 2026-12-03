@@ -37,6 +37,9 @@ services:
 
   api:
     build: .
+    # the image defaults to a non-root user; locally the validator needs the
+    # Docker socket and fsutil.match_owner needs chown, so run as root here
+    user: root
     container_name: proactive-agent-api
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
