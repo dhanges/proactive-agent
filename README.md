@@ -195,13 +195,13 @@ Tests are generated for the entire file but fixes target one function. Pre-exist
 The Analyst reports one issue per run — the most severe( a runtime error is more severe than performance optimisation). Multiple issues in the same file are fixed sequentially across successive file saves.
 
 **The Analyst can flag non-issues**
-Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean. The bench includes two decoy functions to measure this, and `cli.py bench` reports how many were flagged.
+Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean. The bench includes two decoy functions (correct and already optimal) to measure this. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), the Analyst found all 5 planted issues and flagged 1 of the 2 decoys: `char_histogram`, a nested loop over lines and characters that is linear in the input, reported as O(n²). Its rewrite still passed the decoy's held-out tests, so the false positive cost an unnecessary change, not a broken one.
 
 **The API container runs as root with the host Docker socket mounted**
 This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 
 **Tests and fixes come from models of the same provider**
-The test generator uses a different model than the Architect (GPT-4.1 and GPT-4o, both OpenAI, in `models.yaml`), but they are not independent: a shared blind spot can produce a wrong fix and a generated test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees.
+The test generator uses a different model than the Architect (GPT-4.1 and GPT-4o, both OpenAI, in `models.yaml`), but they are not independent: a shared blind spot can produce a wrong fix and a generated test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), 4 of 5 planted issues were fixed by that measure. For the fifth, all three GPT-4o attempts at `find_duplicates` changed the output order, the generated tests rejected each one, and nothing was applied.
 
 **Docker-in-Docker path constraints**
 The sandbox runs via the host Docker socket. Temp files must be in /tmp (shared between the API container and host). Files in other container-only paths are not visible to sandbox containers.
