@@ -2,7 +2,7 @@
 PYTHON ?= $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python)
 IMAGE  ?= proactive-agent:ci
 
-.PHONY: install lint test test-integration check run docker-build docker-test up down
+.PHONY: install lint test test-integration check run docker-build docker-test sandbox-image up down
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -28,6 +28,10 @@ docker-build:
 # unit tests inside the built image, with networking disabled
 docker-test: docker-build
 	docker run --rm --network none $(IMAGE) python -m pytest -q
+
+# image the validator runs tests in (pinned pytest); needs network once
+sandbox-image:
+	$(PYTHON) -c "import sandbox; print(sandbox.ensure_image())"
 
 up:
 	docker compose up --build -d

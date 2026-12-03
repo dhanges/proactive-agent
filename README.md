@@ -20,10 +20,13 @@ cd proactive-agent
 cp .env.example .env
 # edit .env and add your OPENAI_API_KEY
  
-# 3. Start everything
+# 3. Build the sandbox image once, before first use (needs network)
+make sandbox-image
+
+# 4. Start everything
 docker compose up
  
-# 4. Open the dashboard in your browser
+# 5. Open the dashboard in your browser
 # http://localhost:8000
 ```
  
@@ -155,6 +158,9 @@ A call to `helper()` links to every function or method named `helper` in the gra
 
 **Top-level functions and class methods only**
 Nested functions, lambdas and module-level code are not graph nodes.
+
+**The sandbox ignores the target repo's own pytest config and conftest.py**
+Tests that depend on the repo's fixtures or pytest plugins won't run there.
 
 **Imports are not in the graph**
 The unused-dependency check scans source files with Python's `ast` module instead.

@@ -14,7 +14,14 @@ import threading
 from ignore import is_ignored, is_ignored_dir
 
 TIMEOUT_SECONDS = int(os.getenv("SANDBOX_TIMEOUT_SECONDS", "60"))
+# caps on the repo copy, so a huge repo fails fast instead of filling /tmp
+MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "5000"))
+MAX_MB = int(os.getenv("SANDBOX_MAX_MB", "50"))
 CODE_DIR = "/code"
+
+
+class SandboxTooLarge(ValueError):
+    """The repo copy would exceed SANDBOX_MAX_FILES or SANDBOX_MAX_MB."""
 
 # The container has no network, so pytest is baked into a small image,
 # built once on first use. Keep the pin in step with requirements.txt.
@@ -84,20 +91,35 @@ def build_package(affected_file: str, test_file: str, new_content: str = None,
     Copy the repo into a fresh temp dir, respecting the ignore rules, with
     affected_file replaced by new_content (if given) and test_file placed
     next to it. Returns (package_dir, test path relative to the package).
+    Raises SandboxTooLarge, before copying anything, if the repo exceeds
+    MAX_FILES files or MAX_MB megabytes.
     """
     affected_file = os.path.realpath(affected_file)
     root = os.path.realpath(repo_root or find_repo_root(affected_file))
-    package = tempfile.mkdtemp(dir="/tmp", prefix="proactive-sandbox-")
 
+    sources, total_bytes = [], 0
     for dirpath, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if not is_ignored_dir(d)]
         for name in files:
             src = os.path.join(dirpath, name)
             if _is_secret(name) or os.path.islink(src) or is_ignored(src, root):
                 continue
-            dst = os.path.join(package, os.path.relpath(src, root))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(src, dst)
+            sources.append(src)
+            total_bytes += os.path.getsize(src)
+            if len(sources) > MAX_FILES:
+                raise SandboxTooLarge(
+                    f"repo {root} has more than {MAX_FILES} files to copy into the sandbox "
+                    f"(limit SANDBOX_MAX_FILES={MAX_FILES})")
+            if total_bytes > MAX_MB * 1024 * 1024:
+                raise SandboxTooLarge(
+                    f"repo {root} is larger than {MAX_MB} MB to copy into the sandbox "
+                    f"(limit SANDBOX_MAX_MB={MAX_MB})")
+
+    package = tempfile.mkdtemp(dir="/tmp", prefix="proactive-sandbox-")
+    for src in sources:
+        dst = os.path.join(package, os.path.relpath(src, root))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
 
     rel = os.path.relpath(affected_file, root)
     target = os.path.join(package, rel)

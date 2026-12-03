@@ -128,8 +128,14 @@ def validation_agent(state) -> object:
 
     # ── Run 1: Baseline (original file) ──────────────────────────
     print(f"  [Validator] Running baseline (original file)...")
-    baseline_dir, test_relpath = sandbox.build_package(
-        state.issue_report.affected_file, test_file)
+    try:
+        baseline_dir, test_relpath = sandbox.build_package(
+            state.issue_report.affected_file, test_file)
+    except sandbox.SandboxTooLarge as e:
+        print(f"  [Validator] FAILED — {e}")
+        state.validation_result = ValidationResult(
+            passed=False, sandbox_output=str(e), error_message=str(e))
+        return state
     baseline_result  = run_tests_in_sandbox(baseline_dir, test_relpath)
     baseline_failing = baseline_result["failing_tests"]
 

@@ -241,3 +241,44 @@ def test_sandbox_image_pins_the_same_pytest_as_requirements():
     reqs = open(os.path.join(ROOT, "requirements.txt")).read()
     assert f"pytest=={sandbox.PYTEST_VERSION}" in reqs
     assert f"pytest=={sandbox.PYTEST_VERSION}" in sandbox.DOCKERFILE
+
+
+# ── Size cap on the repo copy ────────────────────────────────────────────
+
+def test_repo_over_the_file_cap_is_refused_naming_the_limit(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(sandbox, "MAX_FILES", 3)
+    before = set(os.listdir("/tmp"))
+    with pytest.raises(sandbox.SandboxTooLarge, match="SANDBOX_MAX_FILES=3"):
+        sandbox.build_package(str(repo / "app" / "service.py"),
+                              str(repo / "app" / "generated_tests" / "test_service.py"))
+    leftover = {d for d in set(os.listdir("/tmp")) - before if d.startswith("proactive-sandbox-")}
+    assert not leftover  # nothing half-copied is left behind
+
+
+def test_repo_over_the_size_cap_is_refused_naming_the_limit(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    (repo / "lib" / "big.bin").write_bytes(b"\0" * (2 * 1024 * 1024))
+    monkeypatch.setattr(sandbox, "MAX_MB", 1)
+    with pytest.raises(sandbox.SandboxTooLarge, match="SANDBOX_MAX_MB=1"):
+        sandbox.build_package(str(repo / "app" / "service.py"),
+                              str(repo / "app" / "generated_tests" / "test_service.py"))
+
+
+def test_validation_fails_with_a_clear_message_when_the_repo_is_too_big(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(sandbox, "MAX_FILES", 3)
+    monkeypatch.setattr(sandbox, "run_pytest", lambda *a, **k: pytest.fail("must not run"))
+    state = AgentState(trigger_type=TriggerType.FILE_WATCH,
+                       trigger_file=str(repo / "app" / "service.py"))
+    state.issue_report = IssueReport(
+        goal="", description="", issue_type=IssueType.BUG, entities_involved=["quadruple"],
+        affected_file=str(repo / "app" / "service.py"), line_start=4, line_end=5)
+    state.fix = FIXED_SERVICE
+    result = validation_agent.validation_agent(state).validation_result
+    assert result.passed is False
+    assert "SANDBOX_MAX_FILES=3" in result.error_message
+
+
+def test_default_caps():
+    assert (sandbox.MAX_FILES, sandbox.MAX_MB) == (5000, 50)
