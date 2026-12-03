@@ -1,0 +1,148 @@
+# Architecture
+
+## What it is
+
+proactive-agent is a self-healing coding agent for Python repositories. It parses a codebase into a Neo4j code graph, watches for file saves, and uses an LLM to find one bug or complexity problem per run. It then writes a fix, validates it with generated tests in a Docker sandbox, and writes it to disk only if validation passes. Every outcome is recorded in a Postgres audit ledger. The agent is driven from a CLI (`cli.py`) or a FastAPI server (`api.py`) that also serves a single-page dashboard.
+
+## Infrastructure
+
+`docker-compose.yml` runs three containers:
+
+| Service | Image | Purpose | Ports |
+|---|---|---|---|
+| `postgres` | postgres:15 | Audit ledger | host `POSTGRES_HOST_PORT` (default 5433) → 5432 |
+| `neo4j` | neo4j:5.26 | Code graph | 7474 (browser), 7687 (Bolt) |
+| `api` | built from `Dockerfile` | FastAPI app and dashboard | 8000 |
+
+The API container mounts the repository, `/tmp` and the host Docker socket so it can start sandbox containers. The image runs as a non-root user by default; compose runs the `api` service as root because the sandbox needs the Docker socket and written files are re-owned to the host user.
+
+Configuration comes from environment variables (all listed in `.env.example`) and `models.yaml`.
+
+## Data model
+
+### Code graph (Neo4j)
+
+| Node | Key properties |
+|---|---|
+| `File` | `path`, `name`, `hash` (content hash), `language` |
+| `Class` | `name`, `file`, `start_line`, `end_line`, `superclasses` |
+| `Function` | `name`, `file`, `start_line`, `end_line`, `params`, `calls`, `body_hash`, `complexity`, `complexity_score`, `is_buggy` |
+| `Method` | as `Function`, plus `class` |
+
+| Relationship | Meaning |
+|---|---|
+| `(File)-[:CONTAINS]->(Function\|Class)` | Defined in this file |
+| `(Class)-[:HAS_MEMBER]->(Method)` | Method of this class |
+| `(Class)-[:INHERITS]->(Class)` | Subclass of |
+| `(Function\|Method)-[:CALLS]->(Function\|Method)` | Calls, matched by name (see Known limitations) |
+
+`body_hash` is a hash of the function's AST with comments, docstring and formatting removed, so only edits that can change behaviour change it.
+
+### Audit ledger (Postgres)
+
+Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count) and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only is created for the SQL console.
+
+### Pipeline state
+
+`agent_state.AgentState` is an in-memory dataclass passed between agents during one run. It holds the trigger, the changed functions, the issue report, the fix, and the validation result.
+
+## Flows
+
+### Scan (`crawler.py`)
+
+Started by `cli.py scan <path> [--full] [--graph-only]` or `POST /api/scan` (one scan per repository at a time).
+
+1. Find source files (`ignore.py`): `.py` files, excluding `test_*` / `*_test.py`, virtualenvs, caches, build output, `generated_tests/`, dot-directories, editor temp files, and anything matched by the repository's `.gitignore` or `.proactiveignore`.
+2. Remove graph entries for files that no longer exist.
+3. Parse each file with tree-sitter (`parser.py`): imports, top-level functions, and classes with their methods, parameters and call names.
+4. Sync each file into the graph (`graph_writer.update_file`):
+   - A file whose content hash matches the graph is skipped.
+   - Otherwise one transaction upserts nodes, deletes stale ones, rebuilds the file's outgoing edges, and re-links incoming `CALLS` and `INHERITS` edges from other files.
+   - It returns the functions whose `body_hash` changed.
+5. Analyse complexity for changed functions (`complexity_analyzer.py`):
+   - Layer 1 (static): depth of input-dependent loops (constant `range(N)` loops don't count), sorting calls, and linear builtins.
+   - Layer 2 (LLM): used for recursion, `while` loops, and nested loops containing `break`.
+   - Results map to a score from O(1) = 1 to O(2^n) = 7.
+6. Generate pytest files with the LLM (`test_generator.py`) into `<dir>/generated_tests/test_<module>.py`, for changed files and files without tests. The prompt asks for tests of intended behaviour, not current behaviour.
+
+`--full` clears the repository's graph first. `--graph-only` stops after step 4, making no LLM calls. The CLI scan then runs the pipeline on every file; the API scan stops after step 6.
+
+### Watch (`watcher.py`)
+
+Started by `cli.py watch <path>` or `POST /api/watch/start`.
+
+- File events are debounced per file (`WATCH_DEBOUNCE_SECONDS`, default 1.5 s), including editors that save by renaming over the file.
+- A deleted file is removed from the graph.
+- The agent's own writes are recognised by content hash (registered by the commit step before writing): the graph is updated, but the pipeline is not triggered again.
+- If no function's `body_hash` changed (comments or formatting only), the graph is updated and analysis is skipped.
+- Otherwise complexity is re-analysed for the changed functions and the pipeline runs with those functions as its focus.
+
+### User prompt (`POST /api/prompt`)
+
+1. Per-client limits (`limits.py`): `PROMPTS_PER_MINUTE` (5) and `PROMPTS_PER_DAY` (50), returning `429` with `Retry-After`; prompts longer than `MAX_PROMPT_CHARS` (2000) return `400`.
+2. Returns `409` if the repository has not been scanned; a prompt never starts a scan.
+3. Target files: a `.py` path is used directly. Otherwise a router LLM call extracts function or class names from the prompt, which is passed as delimited data, and the graph is queried for their files (at most `MAX_PROMPT_FILES`, default 3).
+4. The pipeline runs on each target file with the prompt attached.
+
+## Pipeline (`orchestrator.py`)
+
+One run executes at a time. Further requests are queued: repeated saves of the same file, or the same prompt for the same file, merge into one entry with the union of changed functions, and a queued file run is dropped if the file is back to the state last analysed.
+
+1. **Analyst** (`analyst_agent.py`): reads the file's functions and `CALLS` edges from the graph plus the source, and asks the LLM for at most one issue in strict priority order: runtime error, logic bug, the user's request, then O(n²)-or-worse complexity. For watch triggers it focuses on the changed functions. The result is an `IssueReport`; affected nodes are flagged `is_buggy`.
+2. **Architect** (`architect_agent.py`): reads the entity's callers, callees and class from the graph and asks the LLM for a complete replacement function with the same behaviour. The replacement is spliced in at the function's start and end lines from the graph, and a unified diff is produced. On a retry, the previous validation output is included.
+3. **Test generation** runs again before the first validation attempt.
+4. **Validator** (`validation_agent.py`):
+   - Rejects a fix that does not parse, without starting Docker.
+   - Runs pytest in `python:3.11-slim` containers (256 MB memory cap) twice: on the original file (baseline) and on the fixed file.
+   - Results are compared by test name. The fix fails if the test module cannot be collected, if any test that passed on the original does not pass on the fix, or if no tests ran. Tests that already failed on the original are ignored.
+5. **Commit** (`commit_tool.py`), only after validation passes:
+   1. Registers the new content's hash with the watcher, then writes atomically (temp file and `os.replace`, keeping mode and owner). It refuses content that is not valid Python.
+   2. Writes the ledger row.
+   3. Updates the graph: clears `is_buggy` and stores the new complexity.
+
+The architect and validator get up to 3 attempts. If all fail, a failure row is written to the ledger and the `is_buggy` flags are cleared. Validated fixes are written directly to disk; there is no review step. Progress is posted to an in-memory feed (last 500 messages) that the dashboard polls.
+
+## LLM layer (`llm.py`, `models.yaml`)
+
+- Agents call `complete(agent, prompt)`; no agent imports a vendor SDK.
+- Providers: OpenAI and Anthropic, both streamed.
+- `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime.
+- Each call logs time to first token, total latency, and input and output tokens.
+- `LLM_DAILY_TOKEN_BUDGET` (0 = unlimited) stops all calls once the day's total is reached (`BudgetExceeded`).
+
+## HTTP endpoints (`api.py`)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/` | Dashboard (`proactive_agent_ui.html`) |
+| GET | `/health` | Liveness; no database calls |
+| GET | `/api/status` | Graph node counts, flagged and high-complexity counts |
+| GET | `/api/log` | Ledger entries (`limit`, `entity`) |
+| POST | `/api/watch/start`, `/api/watch/stop` | Start or stop the watcher |
+| GET | `/api/watch/status` | Whether the watcher is running |
+| POST | `/api/scan` | Scan a repository in the background |
+| POST | `/api/prompt` | Run the pipeline from a user prompt |
+| POST | `/api/sql` | Read-only SQL over the ledger (see below) |
+| GET | `/api/graph/check` | Whether a path has been scanned |
+| GET | `/api/feed` | Live pipeline messages |
+| GET | `/api/queue/status` | Pipeline queue contents |
+| GET | `/api/analysis/dead-code` | Functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` |
+| GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported |
+| POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
+
+`/api/sql` (`sql_guard.py`) parses the query with sqlglot and accepts exactly one `SELECT` over allow-listed tables, with no file-reading, sleep or administrative functions. It runs in a `READ ONLY` transaction with a 5 s statement timeout and a 1,000-row cap, as `ledger_reader` when that role is configured.
+
+## Tests and CI
+
+- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, and `scan --graph-only`. They need no network, API keys, databases or Docker daemon.
+- `make check` runs ruff and pytest; `make docker-test` builds the image and runs the tests inside it with networking disabled.
+- GitHub Actions (`.github/workflows/ci.yml`) runs `make check`, then builds the image, runs the tests inside it offline, starts it against a Postgres service, and polls `/health`.
+- `sample_repo/` is a small demo target with planted issues.
+
+## Known limitations
+
+- **Calls are matched by bare name.** A call to `helper()` links to every function or method named `helper` in the graph, across files, so call edges between same-named functions in different modules are over-reported.
+- **Top-level functions and class methods only.** Nested functions, lambdas and module-level code are not graph nodes.
+- **The sandbox copies only the fixed file's directory.** Imports from other folders of the repository do not resolve during validation.
+- **Python only.** Only `.py` files are parsed.
+- **Imports are not in the graph.** The unused-dependency check scans source files with Python's `ast` module instead.

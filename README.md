@@ -1,5 +1,5 @@
 # proactive-agent
-A multi-agent, autonomous coding agent that monitors your repository, identifies bugs, performance bottlenecks, dead code, and zombie dependencies. It generates mathematically verified fixes, validates them safely in an isolated sandbox, and commits changes — without a single user prompt.
+A multi-agent, autonomous coding agent that monitors your repository, identifies bugs, performance bottlenecks, dead code, and zombie dependencies. It generates fixes, validates them against generated tests in an isolated sandbox, and commits changes — without a single user prompt.
 
 It is triggered by any file save. Its every action is permanently logged with full oversight through the audit dashboard.
 ## Demo
@@ -45,7 +45,7 @@ Neo4j, Postgres, and the API launch together.
 | 4 | **Analyst Agent** | Queries the graph, reads source code, identifies the most severe issue |
 | 5 | **Architect Agent** | Generates a complete code fix using graph context |
 | 6 | **Test Generator** | Generates test cases (first attempt only) |
-| 7 | **Validator Agent** | Two-pass validation: baseline run on original file records pre-existing failures, fixed file run passes only if zero regressions introduced |
+| 7 | **Validator Agent** | Rejects fixes that don't parse, then two-pass validation: a baseline run on the original file, then the fixed file passes only if no previously-passing test stops passing |
 | 8 | **Commit Tool** | Applies fix to disk, writes to audit ledger |
 
 > On validation failure, the Architect retries up to 3 times with the previous error as context.
@@ -53,9 +53,9 @@ Neo4j, Postgres, and the API launch together.
 ### Baseline Validation
 The validator runs two sandbox passes per fix:
 
-**Pass 1 — Baseline:** Runs tests against the original unmodified file. Records which tests were already failing before any fix.
+**Pass 1 — Baseline:** Runs tests against the original unmodified file. Records which tests pass and which were already failing before any fix.
 **Pass 2 — Fixed file:** Runs the same tests against the patched file.
-A fix passes if `fixed_failures − baseline_failures = ∅` — no previously-passing test now fails. Pre-existing failures in unrelated functions are ignored entirely. This means a fix to `bubble_sort` is never blocked by a pre-existing bug in `get_first`.
+A fix passes if `baseline_passing − fixed_passing = ∅` — every test that passed before still passes — and the test module still imports. Tests are compared by name. Pre-existing failures in unrelated functions are ignored entirely. This means a fix to `bubble_sort` is never blocked by a pre-existing bug in `get_first`. A fix that doesn't parse is rejected before any sandbox run.
 
 ### The Three Databases
 
@@ -67,30 +67,32 @@ A fix passes if `fixed_failures − baseline_failures = ∅` — no previously-p
 
 ### The Agents
 **Complexity Analyzer**
-Two-layer Big-O analysis. Layer 1 is rule-based static analysis using tree-sitter AST patterns — handles O(1), O(n), O(n²), O(n log n), O(n³) without any LLM calls. Layer 2 sends uncertain cases (recursion, while loops, break) to GPT-4o. Runs on every file change before the Analyst.
+Two-layer Big-O analysis. Layer 1 is rule-based static analysis using tree-sitter AST patterns — handles O(1), O(n), O(n²), O(n log n), O(n³) without any LLM calls. Layer 2 sends uncertain cases (recursion, while loops, break) to the configured LLM. Runs on every file change before the Analyst.
 
 **Analyst Agent**
-Queries Neo4j for the changed file's dependency context, reads the source code, and identifies one issue by strict priority: (1) guaranteed runtime errors, (2) user prompt requests, (3) time complexity O(n²) or worse. Returns a structured IssueReport with exact line numbers and entities involved.
+Queries Neo4j for the changed file's dependency context, reads the source code, and identifies one issue by strict priority: (1) guaranteed runtime errors, (2) logic bugs with a concrete failing input, (3) user prompt requests, (4) time complexity O(n²) or worse. Returns a structured IssueReport with exact line numbers and entities involved.
 
 **Architect Agent**
-Takes the Analyst’s IssueReport and queries Neo4j for full dependency context — what calls this function, what it calls, which class it belongs to. Sends everything to GPT-4o and receives a complete replacement function. In the case of a retry, it includes the previous validation failure as context to prompt a different approach.
+Takes the Analyst’s IssueReport and queries Neo4j for full dependency context — what calls this function, what it calls, which class it belongs to. Sends everything to the configured LLM and receives a complete replacement function, which is spliced in at the function's line range from the graph. In the case of a retry, it includes the previous validation failure as context to prompt a different approach.
 
 **Test Generator**
 Given the file and source code, it generates 2-3 test cases (normal input and edge cases) per function and saves them to a 'generated_tests/test_<filename>.py` in the repository. Tests are generated once before the first validation attempt and reused across retries.
 
 **Validation Agent**
-Creates an isolated Docker container, copies the fixed file and generated tests into it, runs pytest, captures the output, and returns pass/fail with full test results. The container is destroyed after each run. The real codebase is never touched until validation passes.
+Creates an isolated Docker container, copies the fixed file, the other modules in its directory and the generated tests into it, runs pytest, captures the output, and returns pass/fail with full test results. The container is destroyed after each run. The real codebase is never touched until validation passes.
 
 **Commit Tool**
 Writes the validated fix to disk, records a complete audit entry in PostgreSQL (diff, complexity change, test results, retry count), and updates Neo4j node flags.
 
 ### The Structure DB Schema
 
-**Nodes:** Namespace, Package, File, Class, Interface, Function, Method, Variable
+**Nodes:** File, Class, Function, Method
 
-**Key relationships:** CONTAINS, IMPORTS, CALLS, INHERITS, IMPLEMENTS, HAS_MEMBER, USES, HAS_PARAMETER
+**Relationships:** CONTAINS (File → Function/Class), HAS_MEMBER (Class → Method), INHERITS (Class → Class), CALLS (Function/Method → Function/Method)
 
-**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line
+**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line, params, calls, body_hash
+
+See [docs/architecture.md](docs/architecture.md) for the full data model.
 
 ### Complexity Analysis
  
@@ -109,7 +111,7 @@ Writes the validated fix to disk, records a complete audit entry in PostgreSQL (
 
 ## Dashboard
  
-The web dashboard at `http://localhost:8000` has four panels:
+The web dashboard at `http://localhost:8000` has these panels:
  
 **Watcher** — Start/stop file watching, live activity feed showing pipeline events in real time, counters for passed/failed/retried runs.
  
@@ -131,7 +133,7 @@ The web dashboard at `http://localhost:8000` has four panels:
 | AST Parser | tree-sitter |
 | Structure DB | Neo4j 5 |
 | Audit Ledger | PostgreSQL 15 |
-| LLM | GPT-4o (OpenAI API) |
+| LLM | OpenAI or Anthropic, per agent (`models.yaml`; default GPT-4o) |
 | File Watcher | watchdog |
 | Sandbox | Docker (ephemeral containers) |
 | API | FastAPI + Uvicorn |
@@ -140,9 +142,22 @@ The web dashboard at `http://localhost:8000` has four panels:
  
 ---
 
+## Incremental Updates
+**Incremental graph updates**
+Each save re-parses only the saved file and patches its part of the graph in one transaction: stale nodes are deleted, the file's outgoing edges are rebuilt, and callers in other files are re-linked to newly added functions. Every function carries a semantic `body_hash` (its AST without comments, docstring or formatting), so comment- or formatting-only saves update line numbers but skip the LLM steps. `scan` is incremental too; use `scan --full` to rebuild from scratch.
+
+**Save-loop protection**
+Before the agent writes a fix it registers the hash of the content it is about to write. The watcher drops the event whose file hash matches (the graph is still updated), while any user edit, even seconds later, triggers normally. Repeated saves of a queued file collapse into one run, and the changed functions from each save are merged. Paths in `generated_tests/`, `.git/`, virtualenvs, build/cache folders, editor temp files, `.gitignore` and `.proactiveignore` are never watched.
+
 ## Known Limitations
-**Stale Neo4j nodes after function deletion**
-When a function is deleted from a file, its Neo4j node persists until the next crawler run. This can cause the Analyst to flag deleted functions. Fixed by clearing the graph when scanning the repository.
+**Calls are matched by bare name**
+A call to `helper()` links to every function or method named `helper` in the graph, across files, so call edges between same-named functions in different modules are over-reported.
+
+**Top-level functions and class methods only**
+Nested functions, lambdas and module-level code are not graph nodes.
+
+**Sandbox copies only the fixed file's directory**
+Imports from other folders of the repository do not resolve during validation.
 
 **Test regeneration conflicts**
 Generated tests are written before the first validation attempt. Because on retries, it was observed that different test regenerations can conflict with each other. The Architect receives the previous failure output as context to guide a different approach.
@@ -169,7 +184,7 @@ tree-sitter grammars for JavaScript, TypeScript, Java, and Go are available and 
 proactive-agent/
 ├── docker-compose.yml       # one command startup
 ├── Dockerfile               # API container
-├── api.py                   # FastAPI backend (13 endpoints)
+├── api.py                   # FastAPI backend and dashboard routes
 ├── proactive_agent_ui.html  # live dashboard
 ├── cli.py                   # terminal commands: watch, scan, log, status
 ├── orchestrator.py          # pipeline coordinator with retry loop
@@ -181,13 +196,24 @@ proactive-agent/
 ├── complexity_analyzer.py   # two-layer Big-O analysis
 ├── watcher.py               # debounced file watcher
 ├── crawler.py               # repo scanner (parse + graph + complexity + tests)
+├── hashing.py               # content and semantic (AST) hashes
+├── ignore.py                # what the agent parses, watches and copies
+├── llm.py                   # provider-agnostic LLM calls (models.yaml)
+├── limits.py                # /api/prompt rate limits
+├── sql_guard.py             # read-only SQL console guard
+├── fsutil.py                # file ownership in bind-mounted repos
 ├── parser.py                # tree-sitter AST extraction
 ├── graph_writer.py          # Neo4j MERGE writes with stale node cleanup
 ├── sandbox.py               # ephemeral Docker execution
 ├── ledger.py                # PostgreSQL audit ledger
 ├── db.py                    # Neo4j connection manager
 ├── agent_state.py           # typed shared state dataclass
-├── .env.example             # API key template
+├── models.yaml              # model per agent
+├── .env.example             # every env var, with safe defaults
+├── Makefile                 # make check / docker-test (same commands as CI)
+├── tests/                   # offline unit tests
+├── sample_repo/             # demo target with planted issues
+├── docs/architecture.md     # full architecture
 └── requirements.txt
 ```
 ---
@@ -197,8 +223,10 @@ proactive-agent/
 # watch a directory (triggers pipeline on every file save)
 python cli.py watch <path>
  
-# one-time scan (builds structure DB + generates tests)
+# one-time scan (syncs structure DB + generates tests for new/changed files)
 python cli.py scan <path>
+python cli.py scan <path> --full   # clear and rebuild the graph
+python cli.py scan <path> --graph-only   # graph only: no LLM calls, tests or fixes
  
 # view audit log
 python cli.py log
@@ -229,14 +257,30 @@ SELECT timestamp,         -- when the commit happened
 FROM audit_ledger
 ORDER BY timestamp DESC;
 ```
+## Models
+
+Each agent's model is set in `models.yaml` (providers: `openai`, `anthropic`) and can be overridden per run with `MODEL_<AGENT>=provider:model`, e.g. `MODEL_ARCHITECT=anthropic:claude-opus-5-5`. Every call goes through `llm.py`, which streams and logs time to first token, total latency and token usage. `LLM_DAILY_TOKEN_BUDGET` caps daily token spend (0 = unlimited).
+
+## Guardrails
+
+| Guardrail | Default |
+|---|---|
+| `/api/prompt` rate limit per client | 5/minute, 50/day (`PROMPTS_PER_MINUTE`, `PROMPTS_PER_DAY`), `429` + `Retry-After` |
+| Prompt size / fan-out | 2,000 characters (`MAX_PROMPT_CHARS`), at most 3 target files (`MAX_PROMPT_FILES`) |
+| Unscanned repo on `/api/prompt` | `409` — run a scan first (prompts never start a crawl) |
+| Concurrent scans | one per repo |
+| `/api/sql` | one parsed `SELECT` over allow-listed ledger tables; no file/sleep/admin functions; `READ ONLY` transaction, 5 s timeout, 1,000 rows; runs as the `ledger_reader` role when `LEDGER_READER_PASSWORD` is set |
+
 ## API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| GET | `/health` | Liveness check (no database calls) |
 | GET | `/api/status` | Neo4j node counts |
 | GET | `/api/log` | Audit ledger entries |
 | POST | `/api/watch/start` | Start file watcher |
 | POST | `/api/watch/stop` | Stop file watcher |
+| GET | `/api/watch/status` | Whether the watcher is running |
 | POST | `/api/scan` | One-time repo scan |
 | POST | `/api/prompt` | User-initiated pipeline |
 | POST | `/api/sql` | Run SELECT against audit ledger |
