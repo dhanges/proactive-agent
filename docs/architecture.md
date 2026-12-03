@@ -93,8 +93,9 @@ One run executes at a time. Further requests are queued: repeated saves of the s
 3. **Test generation** runs again before the first validation attempt.
 4. **Validator** (`validation_agent.py`):
    - Rejects a fix that does not parse, without starting Docker.
-   - Runs pytest in `python:3.11-slim` containers (256 MB memory cap) twice: on the original file (baseline) and on the fixed file.
-   - Results are compared by test name. The fix fails if the test module cannot be collected, if any test that passed on the original does not pass on the fix, or if no tests ran. Tests that already failed on the original are ignored.
+   - Builds a package for each run (`sandbox.build_package`): the whole repository, rooted at the nearest `.git` above the file, minus ignored paths and `.env*` files, with the test placed next to the module and the repository root on `PYTHONPATH`, so cross-folder imports resolve.
+   - Runs pytest on it twice, on the original file (baseline) and on the fixed file, with the single runner `sandbox.run_pytest`: a throwaway container from a small image with pinned pytest (built once on first use), with no network, no capabilities, a 128-process and 256 MB limit, a read-only mount, and a `SANDBOX_TIMEOUT_SECONDS` (default 60 s) timeout after which the container is killed and the run fails.
+   - Results are compared by test name. The fix fails if the tests time out, if the test module cannot be collected, if any test that passed on the original does not pass on the fix, or if no tests ran. Tests that already failed on the original are ignored.
 5. **Commit** (`commit_tool.py`), only after validation passes:
    1. Registers the new content's hash with the watcher, then writes atomically (temp file and `os.replace`, keeping mode and owner). It refuses content that is not valid Python.
    2. Writes the ledger row.
@@ -144,9 +145,8 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 
 - **Calls are matched by bare name.** A call to `helper()` links to every function or method named `helper` in the graph, across files, so call edges between same-named functions in different modules are over-reported.
 - **Top-level functions and class methods only.** Nested functions, lambdas and module-level code are not graph nodes.
-- **The sandbox copies only the fixed file's directory.** Imports from other folders of the repository do not resolve during validation.
 - **Python only.** Only `.py` files are parsed.
 - **Imports are not in the graph.** The unused-dependency check scans source files with Python's `ast` module instead.
-- **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers are memory-capped but otherwise unrestricted; isolating the sandbox further is planned.
+- **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 - **The same LLM writes the fix and the tests that validate it.** Generated tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a test can still encode the model's misunderstanding.
 - **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them.
