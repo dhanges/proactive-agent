@@ -22,3 +22,16 @@ def _no_real_llm_calls(monkeypatch):
 
     for provider in ("openai", "anthropic"):
         monkeypatch.setitem(llm._ADAPTERS, provider, refuse)
+
+
+@pytest.fixture(autouse=True)
+def _timings_in_memory(monkeypatch):
+    """Stage timings go to a throwaway SQLite store, never the real ledger."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+
+    import timings
+    engine = create_engine("sqlite://", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    monkeypatch.setattr(timings, "engine", engine)
+    timings.init_store()

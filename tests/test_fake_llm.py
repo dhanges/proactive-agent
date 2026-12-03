@@ -79,3 +79,49 @@ def test_real_providers_are_blocked_in_tests(monkeypatch):
     monkeypatch.delenv("MODEL_ANALYST", raising=False)
     with pytest.raises(RuntimeError, match="real LLM call"):
         llm.complete("analyst", "prompt")
+
+
+# ── routed fixtures: <set>/<agent>/*.txt, picked by a "#match:" regex ─────
+
+def _routed(tmp_path, files):
+    folder = tmp_path / "routed" / "analyst"
+    folder.mkdir(parents=True)
+    for name, body in files.items():
+        (folder / name).write_text(body)
+    return tmp_path
+
+
+def test_routed_fixture_is_picked_by_the_prompt(monkeypatch, tmp_path):
+    root = _routed(tmp_path, {
+        "a.txt": "#match: FILE: \\S*alpha\\.py\nalpha answer\n",
+        "b.txt": "#match: FILE: \\S*beta\\.py\nbeta answer\n",
+    })
+    monkeypatch.setenv("FAKE_LLM_DIR", str(root))
+    monkeypatch.setenv("MODEL_ANALYST", "fake:routed")
+    assert llm.complete("analyst", "FILE: /x/beta.py\n...").text == "beta answer\n"
+    assert llm.complete("analyst", "FILE: /x/alpha.py\n...").text == "alpha answer\n"
+
+
+def test_routed_fixture_substitutes_named_groups(monkeypatch, tmp_path):
+    root = _routed(tmp_path, {
+        "a.txt": '#match: FILE: (?P<file>\\S+)\n{"affected_file": "${file}"}\n'})
+    monkeypatch.setenv("FAKE_LLM_DIR", str(root))
+    monkeypatch.setenv("MODEL_ANALYST", "fake:routed")
+    text = llm.complete("analyst", "FILE: /tmp/run-1/alpha.py\n").text
+    assert json.loads(text) == {"affected_file": "/tmp/run-1/alpha.py"}
+
+
+def test_routed_fixture_with_no_matching_file_fails_loudly(monkeypatch, tmp_path):
+    root = _routed(tmp_path, {"a.txt": "#match: alpha\nanswer\n"})
+    monkeypatch.setenv("FAKE_LLM_DIR", str(root))
+    monkeypatch.setenv("MODEL_ANALYST", "fake:routed")
+    with pytest.raises(llm.FakeFixtureMissing, match="analyst"):
+        llm.complete("analyst", "nothing relevant here")
+
+
+def test_routed_fixture_without_a_match_header_fails_loudly(monkeypatch, tmp_path):
+    root = _routed(tmp_path, {"a.txt": "answer with no header\n"})
+    monkeypatch.setenv("FAKE_LLM_DIR", str(root))
+    monkeypatch.setenv("MODEL_ANALYST", "fake:routed")
+    with pytest.raises(llm.FakeFixtureMissing, match="#match"):
+        llm.complete("analyst", "anything")

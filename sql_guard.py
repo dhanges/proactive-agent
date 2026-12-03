@@ -7,7 +7,7 @@ tables, and executed in a READ ONLY transaction with a timeout and row cap.
 import sqlglot
 from sqlglot import exp
 
-ALLOWED_TABLES = {"audit_ledger", "proposed_fixes"}
+ALLOWED_TABLES = {"audit_ledger", "proposed_fixes", "stage_timings"}
 MAX_ROWS = 1000
 STATEMENT_TIMEOUT_MS = 5000
 

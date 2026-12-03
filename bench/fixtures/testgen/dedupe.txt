@@ -1,0 +1,12 @@
+#match: FILE: dedupe\.py\s
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dedupe import find_duplicates
+
+
+def test_duplicates_found():
+    assert find_duplicates([1, 2, 1]) == [1]
+
+
+def test_no_duplicates():
+    assert find_duplicates([1, 2, 3]) == []

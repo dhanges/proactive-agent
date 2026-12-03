@@ -170,12 +170,17 @@ def run_pytest(package_dir: str, test_relpath: str, timeout: int = None) -> dict
     container and the package. Returns {output, error, timed_out, exit_code};
     output is None if the container could not be run at all.
     """
+    return run_command(package_dir, pytest_command(test_relpath), timeout=timeout)
+
+
+def run_command(package_dir: str, command: list, timeout: int = None) -> dict:
+    """run_pytest for any command (e.g. the bench's timing probe), same limits."""
     timeout = TIMEOUT_SECONDS if timeout is None else timeout
     container = None
     try:
         container = _docker().containers.run(
             image=ensure_image(),
-            command=pytest_command(test_relpath),
+            command=command,
             volumes={package_dir: {"bind": CODE_DIR, "mode": "ro"}},
             working_dir=CODE_DIR,
             environment=container_env(),

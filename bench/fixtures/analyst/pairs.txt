@@ -1,0 +1,14 @@
+#match: FILE: (?P<file>\S*/pairs\.py)\s
+{
+  "issue_found": true,
+  "issue_type": "complexity",
+  "goal": "Check for a pair in linear time using a set of seen values.",
+  "description": "Nested loops try every pair of positions: O(n^2) when no pair exists.",
+  "entities_involved": [
+    "has_pair_with_sum"
+  ],
+  "affected_file": "${file}",
+  "line_start": 1,
+  "line_end": 7,
+  "complexity_before": "O(n^2)"
+}

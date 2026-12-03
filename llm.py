@@ -153,19 +153,50 @@ class FakeFixtureMissing(LookupError):
 _FAKE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "fixtures", "llm")
 
 
+def _routed_fixture(folder, agent, model, prompt):
+    """
+    <set>/<agent>/*.txt: each file starts with "#match: <regex>"; the first file
+    (by name) whose regex matches the prompt wins, and ${name} in its body is
+    replaced by the regex's named groups. Lets one fixture set answer
+    differently per file or function, e.g. for the bench.
+    """
+    from string import Template
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not name.endswith(".txt") or not os.path.isfile(path):
+            continue
+        with open(path) as f:
+            header, _, body = f.read().partition("\n")
+        if not header.startswith("#match:"):
+            raise FakeFixtureMissing(
+                f"fake LLM provider: {path} has no '#match: <regex>' first line")
+        m = re.search(header[len("#match:"):].strip(), prompt)
+        if m:
+            return Template(body).safe_substitute(m.groupdict())
+    raise FakeFixtureMissing(
+        f"fake LLM provider: no fixture in {folder} matches this {agent} prompt "
+        f"(set '{model}')")
+
+
 def _fake_complete(model, prompt, max_tokens, temperature, opts):
     """
     Deterministic offline provider for tests and CI: MODEL_<AGENT>=fake:<set>
-    returns the fixture file for that agent verbatim, whatever the prompt.
+    returns <set>/<agent>.txt verbatim whatever the prompt, or, if <set>/<agent>/
+    is a folder, the fixture in it whose #match regex fits the prompt.
     """
     agent = opts.get("_agent", "unknown")
-    path = os.path.join(os.getenv("FAKE_LLM_DIR", _FAKE_DIR), model, f"{agent}.txt")
-    if not os.path.isfile(path):
+    base = os.path.join(os.getenv("FAKE_LLM_DIR", _FAKE_DIR), model)
+    path = os.path.join(base, f"{agent}.txt")
+    folder = os.path.join(base, agent)
+    if os.path.isfile(path):
+        with open(path) as f:
+            text = f.read()
+    elif os.path.isdir(folder):
+        text = _routed_fixture(folder, agent, model, prompt)
+    else:
         raise FakeFixtureMissing(
             f"fake LLM provider: no fixture for agent '{agent}' in set '{model}' "
             f"(expected {path})")
-    with open(path) as f:
-        text = f.read()
     return LLMResult(
         text=text, provider="fake", model=model,
         input_tokens=len(prompt.split()), output_tokens=len(text.split()),
@@ -188,6 +219,8 @@ def complete(agent: str, prompt: str, max_tokens: int = 2000,
     result = adapter(cfg["model"], prompt, max_tokens, temperature,
                      {**cfg.get("options", {}), **opts, "_agent": agent})
     _record_usage(result)
+    import timings
+    timings.record_llm(result)  # attributed to the pipeline stage running now, if any
     print(f"  [LLM] {agent}: {result.provider}/{result.model} "
           f"ttft={result.ttft_ms and round(result.ttft_ms)}ms "
           f"total={round(result.total_ms)}ms "

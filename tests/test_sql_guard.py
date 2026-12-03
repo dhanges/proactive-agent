@@ -32,3 +32,7 @@ def test_allows_plain_selects(query):
 def test_blocks_unsafe_queries(query):
     with pytest.raises(UnsafeQuery):
         validate_select(query)
+
+
+def test_stage_timings_is_queryable():
+    validate_select("SELECT stage, avg(duration_ms) FROM stage_timings GROUP BY stage")

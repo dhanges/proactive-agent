@@ -3,6 +3,7 @@ import os
 import re
 
 import sandbox
+import timings
 from test_generator import get_test_file
 from agent_state import ValidationResult
 
@@ -128,15 +129,19 @@ def validation_agent(state) -> object:
 
     # ── Run 1: Baseline (original file) ──────────────────────────
     print(f"  [Validator] Running baseline (original file)...")
-    try:
-        baseline_dir, test_relpath = sandbox.build_package(
-            state.issue_report.affected_file, test_file)
-    except sandbox.SandboxTooLarge as e:
-        print(f"  [Validator] FAILED — {e}")
+    with timings.stage(state.run_id, "validate_baseline", attempt=state.retry_count):
+        try:
+            baseline_dir, test_relpath = sandbox.build_package(
+                state.issue_report.affected_file, test_file)
+        except sandbox.SandboxTooLarge as e:
+            baseline_dir, too_large = None, e
+        if baseline_dir is not None:
+            baseline_result = run_tests_in_sandbox(baseline_dir, test_relpath)
+    if baseline_dir is None:
+        print(f"  [Validator] FAILED — {too_large}")
         state.validation_result = ValidationResult(
-            passed=False, sandbox_output=str(e), error_message=str(e))
+            passed=False, sandbox_output=str(too_large), error_message=str(too_large))
         return state
-    baseline_result  = run_tests_in_sandbox(baseline_dir, test_relpath)
     baseline_failing = baseline_result["failing_tests"]
 
     print(f"  [Validator] Baseline: "
@@ -149,9 +154,10 @@ def validation_agent(state) -> object:
 
     # ── Run 2: Fixed file ─────────────────────────────────────────
     print(f"  [Validator] Running tests on fixed file...")
-    fixed_dir, test_relpath = sandbox.build_package(
-        state.issue_report.affected_file, test_file, new_content=state.fix)
-    fixed_result  = run_tests_in_sandbox(fixed_dir, test_relpath)
+    with timings.stage(state.run_id, "validate_fixed", attempt=state.retry_count):
+        fixed_dir, test_relpath = sandbox.build_package(
+            state.issue_report.affected_file, test_file, new_content=state.fix)
+        fixed_result = run_tests_in_sandbox(fixed_dir, test_relpath)
 
     # ── Compare: regressions = tests that passed before but don't pass now
     # (failing, erroring, or missing because the module no longer imports)

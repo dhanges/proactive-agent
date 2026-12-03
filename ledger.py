@@ -58,7 +58,9 @@ def init_ledger():
         conn.commit()
     migrate()
     import fixes
+    import timings
     fixes.init_store()
+    timings.init_store()
     _ensure_reader_role()
     print("audit_ledger table ready.")
 
@@ -88,7 +90,7 @@ def _ensure_reader_role():
         verb = "ALTER" if cur.fetchone() else "CREATE"
         cur.execute(sql.SQL(verb + " ROLE {} LOGIN PASSWORD {}").format(
             sql.Identifier(READER_ROLE), sql.Literal(READER_PASSWORD)))
-        cur.execute(sql.SQL("GRANT SELECT ON audit_ledger, proposed_fixes TO {}").format(
+        cur.execute(sql.SQL("GRANT SELECT ON audit_ledger, proposed_fixes, stage_timings TO {}").format(
             sql.Identifier(READER_ROLE)))
         raw.commit()
     finally:

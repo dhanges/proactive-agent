@@ -1,0 +1,7 @@
+#match: Entity: has_pair_with_sum \(
+{
+  "fixed_function": "def has_pair_with_sum(numbers, target):\n    \"\"\"True if two different positions in `numbers` add up to `target`.\"\"\"\n    seen = set()\n    for number in numbers:\n        if target - number in seen:\n            return True\n        seen.add(number)\n    return False\n",
+  "complexity_after": "O(n)",
+  "explanation": "Check for a pair in linear time using a set of seen values.",
+  "improvement_summary": "before: O(n^2) \u2014 after: O(n)"
+}

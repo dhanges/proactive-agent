@@ -1,0 +1,16 @@
+#match: FILE: calendar_utils\.py\s
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from calendar_utils import is_leap_year
+
+
+def test_leap_2024():
+    assert is_leap_year(2024)
+
+
+def test_not_leap_1900():
+    assert not is_leap_year(1900)
+
+
+def test_leap_2000():
+    assert is_leap_year(2000)

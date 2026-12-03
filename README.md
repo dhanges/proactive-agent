@@ -9,7 +9,7 @@ It is triggered by any file save. Its every action is permanently logged with fu
 ![Architecture](proactive-agent.png)
 ## Quickstart
  
-**Prerequisites:** Docker, Docker Compose, and an OpenAI API key.
+**Prerequisites:** Docker, Docker Compose, an OpenAI API key, and an Anthropic API key (the test generator uses a different provider from the Architect; see [Models](#models)).
  
 ```bash
 # 1. Clone the repo
@@ -18,7 +18,7 @@ cd proactive-agent
  
 # 2. Add your API key
 cp .env.example .env
-# edit .env and add your OPENAI_API_KEY
+# edit .env and add your OPENAI_API_KEY and ANTHROPIC_API_KEY
  
 # 3. Build the sandbox image once, before first use (needs network)
 make sandbox-image
@@ -139,7 +139,7 @@ The web dashboard at `http://localhost:8000` has these panels:
 | AST Parser | tree-sitter |
 | Structure DB | Neo4j 5 |
 | Audit Ledger | PostgreSQL 15 |
-| LLM | OpenAI or Anthropic, per agent (`models.yaml`; default GPT-4o) |
+| LLM | OpenAI or Anthropic, per agent (`models.yaml`; default GPT-4o, test generator on Anthropic) |
 | File Watcher | watchdog |
 | Sandbox | Docker (ephemeral, no network, read-only, time-limited containers) |
 | API | FastAPI + Uvicorn |
@@ -154,6 +154,24 @@ Each save re-parses only the saved file and patches its part of the graph in one
 
 **Save-loop protection**
 Before the agent writes a fix (on approval, or immediately with `AUTO_APPLY=true`) it registers the hash of the content it is about to write. The watcher drops the event whose file hash matches (the graph is still updated), while any user edit, even seconds later, triggers normally. Repeated saves of a queued file collapse into one run, and the changed functions from each save are merged. Paths in `generated_tests/`, `.git/`, virtualenvs, build/cache folders, editor temp files, `.gitignore` and `.proactiveignore` are never watched.
+
+## Benchmark
+
+`bench/` is a small planted-issue repository: 5 planted issues (3 logic or runtime bugs, 2 O(n²) loops) and 2 decoys (functions that look suspicious but are correct), one per file, with held-out tests the agent never sees.
+
+```bash
+make up                         # Neo4j, Postgres and Docker are needed
+python cli.py bench             # real models from models.yaml
+python cli.py bench --fake      # offline fake provider (CI runs this)
+```
+
+The bench copies the repository to a temp directory, runs the full pipeline on every file with `AUTO_APPLY=true`, then runs the held-out tests in the sandbox. It prints:
+- issues detected and issues fixed (a fix counts only if the held-out tests pass)
+- false positives, including how many decoys were flagged
+- the speedup of each fixed complexity issue, timed in the sandbox on the same input before and after
+- p50 and p95 latency per pipeline stage
+
+Every pipeline run, not only bench runs, writes one row per executed stage to the `stage_timings` table: duration, model, time to first token and tokens. The bench runs leave their rows in `audit_ledger` and `stage_timings`, with `triggered_by = bench`.
 
 ## Known Limitations
 **Calls are matched by bare name**
@@ -178,13 +196,13 @@ Tests are generated for the entire file but fixes target one function. Pre-exist
 The Analyst reports one issue per run — the most severe( a runtime error is more severe than performance optimisation). Multiple issues in the same file are fixed sequentially across successive file saves.
 
 **The Analyst can flag non-issues**
-Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean.
+Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean. The bench includes two decoy functions to measure this, and `cli.py bench` reports how many were flagged.
 
 **The API container runs as root with the host Docker socket mounted**
 This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 
-**The same LLM writes the fix and the tests that validate it**
-Generated tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a test can still encode the model's misunderstanding.
+**Generated tests can still be wrong**
+By default the tests come from a different provider than the fix (Anthropic for the test generator, OpenAI for the Architect, in `models.yaml`), so one model's misunderstanding does not write both the fix and the test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a generated test can still be wrong. The bench judges fixes with held-out tests the agent never sees.
 
 **Docker-in-Docker path constraints**
 The sandbox runs via the host Docker socket. Temp files must be in /tmp (shared between the API container and host). Files in other container-only paths are not visible to sandbox containers.
@@ -201,7 +219,7 @@ proactive-agent/
 ├── Dockerfile               # API container
 ├── api.py                   # FastAPI backend and dashboard routes
 ├── proactive_agent_ui.html  # live dashboard
-├── cli.py                   # terminal commands: watch, scan, log, status
+├── cli.py                   # terminal commands: watch, scan, log, status, fixes, bench
 ├── orchestrator.py          # pipeline coordinator with retry loop
 ├── analyst_agent.py         # Neo4j-aware bug + complexity detection
 ├── architect_agent.py       # LLM patch generation with graph context
@@ -225,11 +243,14 @@ proactive-agent/
 ├── ledger.py                # PostgreSQL audit ledger
 ├── db.py                    # Neo4j connection manager
 ├── agent_state.py           # typed shared state dataclass
+├── timings.py               # per-stage timings (stage_timings table)
+├── bench.py                 # planted-issue bench runner and report
 ├── models.yaml              # model per agent
 ├── .env.example             # every env var, with safe defaults
 ├── Makefile                 # make check / docker-test (same commands as CI)
 ├── tests/                   # offline unit tests (+ integration tests: make test-integration)
 ├── sample_repo/             # demo target with planted issues
+├── bench/                   # bench repo, held-out tests, manifest, fake fixtures
 ├── docs/architecture.md     # full architecture
 └── requirements.txt
 ```
@@ -252,6 +273,9 @@ python cli.py log --entity find_duplicates
  
 # view structure DB status
 python cli.py status
+
+# planted-issue bench (see Benchmark)
+python cli.py bench [--fake] [--keep]
 
 # review queue
 python cli.py fixes list [--status pending]
@@ -285,7 +309,9 @@ ORDER BY timestamp DESC;
 
 Each agent's model is set in `models.yaml` (providers: `openai`, `anthropic`) and can be overridden per run with `MODEL_<AGENT>=provider:model`, e.g. `MODEL_ARCHITECT=anthropic:claude-opus-5-5`. Every call goes through `llm.py`, which streams and logs time to first token, total latency and token usage. `LLM_DAILY_TOKEN_BUDGET` caps daily token spend (0 = unlimited).
 
-For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that returns `tests/fixtures/llm/canned/<agent>.txt` verbatim; a missing fixture raises instead of improvising. Unit tests cannot reach a real model: the OpenAI and Anthropic adapters are blocked in `tests/conftest.py`.
+By default every agent uses OpenAI GPT-4o except the test generator, which uses Anthropic (`claude-sonnet-5-5`), so the tests that judge a fix come from a different provider than the fix. Without an Anthropic key, set `MODEL_TESTGEN=openai:gpt-4o` to go back to one provider.
+
+For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that returns `tests/fixtures/llm/canned/<agent>.txt` verbatim; a missing fixture raises instead of improvising. A fixture set can instead hold a folder per agent whose files start with a `#match: <regex>` line, and the first file whose regex matches the prompt answers. The bench's fake fixtures (`bench/fixtures/`) work this way. Unit tests cannot reach a real model: the OpenAI and Anthropic adapters are blocked in `tests/conftest.py`.
 
 ## Guardrails
 

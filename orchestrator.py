@@ -7,6 +7,7 @@ from analyst_agent import analyst_agent
 from architect_agent import architect_agent
 from validation_agent import validation_agent
 from commit_tool import commit_tool, log_failure
+import timings
 
 MAX_RETRIES = 3
 
@@ -114,7 +115,8 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
         )
 
         # Analyst identifies one issue
-        state = analyst_agent(state)
+        with timings.stage(state.run_id, "analyst"):
+            state = analyst_agent(state)
 
         if not state.issue_report:
             print(f"\n[Pipeline] No issues found. Nothing to do.")
@@ -124,7 +126,8 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
         # Architect + Validator retry loop
         while state.retry_count < MAX_RETRIES:
 
-            state = architect_agent(state)
+            with timings.stage(state.run_id, "architect", attempt=state.retry_count):
+                state = architect_agent(state)
 
             if not state.fix:
                 print(f"\n[Pipeline] Architect failed to generate fix.")
@@ -134,12 +137,14 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
             # generate tests only on first attempt — reused on retries
             if state.retry_count == 0:
                 from test_generator import generate_tests_for_file
-                generate_tests_for_file(state.issue_report.affected_file)
+                with timings.stage(state.run_id, "testgen"):
+                    generate_tests_for_file(state.issue_report.affected_file)
 
             state = validation_agent(state)
 
             if state.validation_result.passed:
-                commit_tool(state)
+                with timings.stage(state.run_id, "commit", attempt=state.retry_count):
+                    commit_tool(state)
 
                 entities  = ', '.join(state.issue_report.entities_involved)
                 cx_before = state.issue_report.complexity_before or 'bug'

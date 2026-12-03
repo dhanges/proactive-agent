@@ -40,15 +40,19 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 
 ### Audit ledger (Postgres)
 
-Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count), who caused it (`triggered_by`) and who approved it (`approved_by`: the reviewer, `auto-apply`, or empty for failed runs), and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only on `audit_ledger` and `proposed_fixes` is created for the SQL console.
+Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count), who caused it (`triggered_by`) and who approved it (`approved_by`: the reviewer, `auto-apply`, or empty for failed runs), and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only on `audit_ledger`, `proposed_fixes` and `stage_timings` is created for the SQL console.
 
 ### Review queue (Postgres)
 
 Table `proposed_fixes` (`fixes.py`), one row per validated fix: affected file, entity, issue type and description, line range, unified diff, the full new file content and its hash, `base_hash` (the hash of the file the fix was computed from), complexity before and after, test results, retry count, trigger, `triggered_by`, `status` (`pending`, `approved`, `rejected`, `stale`), `decided_by`, `decided_at` and `reason`. Both tables are created on API startup; new ledger columns are added by `ADD COLUMN IF NOT EXISTS` migrations.
 
+### Stage timings (Postgres)
+
+Table `stage_timings` (`timings.py`), one row per executed pipeline stage: `run_id`, `stage` (`analyst`, `architect`, `testgen`, `validate_baseline`, `validate_fixed`, `commit`), `attempt` (the retry number, so a retried stage gets one row per attempt), `duration_ms`, `model` (`provider/model`, empty for stages with no LLM call), `ttft_ms` (the stage's first call) and `tokens_in` / `tokens_out` (summed over the stage's calls). The orchestrator and validator wrap each stage in `timings.stage(...)`. `llm.complete` reports each call to the stage running in its thread. A failed write is logged and never fails the run.
+
 ### Pipeline state
 
-`agent_state.AgentState` is an in-memory dataclass passed between agents during one run. It holds the trigger and `triggered_by`, the changed functions, the issue report, the fix and its `base_hash`, the validation result, and the proposal id once queued.
+`agent_state.AgentState` is an in-memory dataclass passed between agents during one run. It holds the trigger and `triggered_by`, the changed functions, the issue report, the fix and its `base_hash`, the validation result, the proposal id once queued, and the `run_id` that groups its `stage_timings` rows.
 
 ## Flows
 
@@ -114,8 +118,8 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 ## LLM layer (`llm.py`, `models.yaml`)
 
 - Agents call `complete(agent, prompt)`; no agent imports a vendor SDK.
-- Providers: OpenAI and Anthropic, both streamed, plus `fake` for tests: `fake:<set>` returns `tests/fixtures/llm/<set>/<agent>.txt` verbatim (directory overridable with `FAKE_LLM_DIR`) and raises `FakeFixtureMissing` when an agent has no fixture.
-- `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime.
+- Providers: OpenAI and Anthropic, both streamed, plus `fake` for tests: `fake:<set>` returns `tests/fixtures/llm/<set>/<agent>.txt` verbatim (directory overridable with `FAKE_LLM_DIR`). If `<set>/<agent>/` is a folder instead, each file in it starts with `#match: <regex>`, and the first file (by name) whose regex matches the prompt answers, with `${name}` replaced by the regex's named groups. `FakeFixtureMissing` is raised when nothing matches.
+- `models.yaml` sets the provider and model per agent (`analyst`, `architect`, `testgen`, `complexity`, `prompt_router`, …). `MODEL_<AGENT>=provider:model` overrides an entry at runtime. By default everything runs on OpenAI GPT-4o except `testgen`, which runs on Anthropic, so the tests that validate a fix come from a different provider than the fix.
 - Each call logs time to first token, total latency, and input and output tokens.
 - `LLM_DAILY_TOKEN_BUDGET` (0 = unlimited) stops all calls once the day's total is reached (`BudgetExceeded`).
 
@@ -149,11 +153,24 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 
 ## Tests and CI
 
-- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, and `scan --graph-only`. They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
+- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, `scan --graph-only`, the review gate, stage timings, and the bench (manifest, held-out tests against the originals and the fake fixes, scoring). They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
 - Tests marked `integration` need Neo4j, Postgres or the Docker socket. They are excluded from `make check` and CI and run with `make test-integration`.
 - `make check` runs ruff and pytest; `make docker-test` builds the image and runs the tests inside it with networking disabled.
 - GitHub Actions (`.github/workflows/ci.yml`) runs `make check`, then builds the image, runs the tests inside it offline, starts it against a Postgres service, and polls `/health`.
+- A third CI job starts Neo4j and Postgres services and runs `cli.py bench --fake`: the whole pipeline on `bench/` with the fake provider. It fails unless every planted issue is detected and fixed and nothing else is flagged.
 - `sample_repo/` is a small demo target with planted issues.
+
+## Bench (`bench.py`, `bench/`)
+
+`bench/repo/` holds 5 planted issues (3 bugs, 2 O(n²) loops) and 2 decoys (correct, optimal functions that look suspicious), one function per file. `bench/heldout/` holds tests the agent never sees. `bench/manifest.yaml` lists each target's kind, its held-out tests and, for complexity issues, a fixed timing input. `cli.py bench [--fake] [--keep]`:
+
+1. copies the repo to a temp directory and times each complexity target in the sandbox (`bench/timing_probe.py`, best of 3)
+2. syncs the copy into the graph and runs the pipeline on every file with `AUTO_APPLY=true`
+3. runs each target's held-out tests in the sandbox, and times the complexity targets again where a fix was applied
+4. removes the copy from the graph and deletes it (unless `--keep`)
+5. prints the report: detected, fixed (applied and held-out tests pass), false positives (anything flagged that was not planted, with decoys counted separately), the speedup per fixed complexity issue, and p50 and p95 per stage from `stage_timings`
+
+With `--fake`, the analyst, architect, testgen and complexity agents use the routed fixtures in `bench/fixtures/`, and the exit code is non-zero unless all 5 issues are detected and fixed with no false positives. A real-model run exits non-zero only if the bench itself errors.
 
 ## Known limitations
 
@@ -163,5 +180,5 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 - **The sandbox ignores the target repo's own pytest config and conftest.py.** Tests that depend on the repo's fixtures or pytest plugins won't run there.
 - **Imports are not in the graph.** The unused-dependency check scans source files with Python's `ast` module instead.
 - **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
-- **The same LLM writes the fix and the tests that validate it.** Generated tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a test can still encode the model's misunderstanding.
-- **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them.
+- **Generated tests can still be wrong.** By default `testgen` and `architect` use different providers, so one model's misunderstanding does not write both the fix and the test that accepts it. Tests are asked to check intended behaviour, and the baseline run filters out tests that were already wrong, but a generated test can still be wrong. The bench judges fixes with held-out tests instead.
+- **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them. The bench includes two decoys to measure this and reports how many were flagged.

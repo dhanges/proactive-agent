@@ -103,6 +103,12 @@ def cmd_fixes(args):
         sys.exit(1)
 
 
+def cmd_bench(args):
+    """Run the planted-issue bench and print the report."""
+    import bench
+    sys.exit(bench.main(fake=args.fake, keep=args.keep))
+
+
 def cmd_status(args):
     """Show current state of the Structure DB."""
     from db import get_driver
@@ -176,6 +182,13 @@ def main():
         if name == "reject":
             p.add_argument("--reason", default=None)
 
+    # bench command: reproducible numbers on bench/
+    bench_parser = subparsers.add_parser("bench", help="Run the planted-issue bench")
+    bench_parser.add_argument("--fake", action="store_true",
+                              help="Use the offline fake provider (CI smoke test)")
+    bench_parser.add_argument("--keep", action="store_true",
+                              help="Keep the temp copy with the applied fixes")
+
     args = parser.parse_args()
 
     if args.command == "watch":
@@ -188,6 +201,8 @@ def main():
         cmd_status(args)
     elif args.command == "fixes":
         cmd_fixes(args)
+    elif args.command == "bench":
+        cmd_bench(args)
     else:
         parser.print_help()
 

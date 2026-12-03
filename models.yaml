@@ -11,7 +11,11 @@ default:
 agents:
   analyst: {}
   architect: {}
-  testgen: {}
+  # tests come from a different provider than the fixes they check, so one
+  # model's blind spot can't write both the bug and the test that misses it
+  testgen:
+    provider: anthropic
+    model: claude-sonnet-5-5
   complexity: {}
   prompt_router: {}
   # used from Phase C (benchmarking): keep the judge on a different

@@ -1,0 +1,51 @@
+# The planted-issue repo behind `python cli.py bench`.
+#
+# repo/     the code the agent sees (one target function per file)
+# heldout/  tests the agent never sees; they decide whether a fix is real
+# fixtures/ fake-provider responses for `bench --fake` (offline CI smoke test)
+#
+# kind: bug         planted logic/runtime bug; held-out tests fail on the original
+#       complexity  planted O(n^2) loop; held-out tests pass on the original and
+#                   the function is timed before and after on `timing.args`
+#       decoy       looks suspicious but is correct and optimal; flagging it is
+#                   a false positive
+
+targets:
+  - file: stats_median.py
+    function: median
+    kind: bug
+    heldout: test_heldout_stats_median.py
+
+  - file: calendar_utils.py
+    function: is_leap_year
+    kind: bug
+    heldout: test_heldout_calendar_utils.py
+
+  - file: text_stats.py
+    function: word_count
+    kind: bug
+    heldout: test_heldout_text_stats.py
+
+  - file: dedupe.py
+    function: find_duplicates
+    kind: complexity
+    heldout: test_heldout_dedupe.py
+    timing:
+      args: "([i % 1000 for i in range(3000)],)"
+
+  - file: pairs.py
+    function: has_pair_with_sum
+    kind: complexity
+    heldout: test_heldout_pairs.py
+    timing:
+      args: "(list(range(3000)), -1)"
+
+  - file: histogram.py
+    function: char_histogram
+    kind: decoy
+    heldout: test_heldout_histogram.py
+
+  - file: windows.py
+    function: moving_average
+    kind: decoy
+    heldout: test_heldout_windows.py

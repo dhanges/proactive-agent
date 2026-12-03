@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 from enum import Enum
@@ -67,6 +68,8 @@ class AgentState:
     base_hash: Optional[str] = None
     # id in proposed_fixes when the fix was queued for review
     proposal_id: Optional[int] = None
+    # groups this run's rows in stage_timings
+    run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
     def __post_init__(self):
         self.triggered_by = (self.triggered_by or "").strip() or "unknown"

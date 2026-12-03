@@ -1,0 +1,14 @@
+#match: FILE: (?P<file>\S*/calendar_utils\.py)\s
+{
+  "issue_found": true,
+  "issue_type": "bug",
+  "goal": "Treat years divisible by 400 as leap years.",
+  "description": "Years divisible by 400 are leap years, but is_leap_year(2000) returns False.",
+  "entities_involved": [
+    "is_leap_year"
+  ],
+  "affected_file": "${file}",
+  "line_start": 1,
+  "line_end": 3,
+  "complexity_before": "O(1)"
+}
