@@ -19,6 +19,10 @@ def cmd_scan(args):
     from ignore import find_source_files
 
     print(f"Scanning: {args.path}")
+    if args.graph_only:
+        # structure only: no complexity LLM calls, no tests, no fix pipeline
+        crawl(args.path, full=args.full, generate_tests=False, analyse_complexity=False)
+        return
     crawl(args.path, full=args.full)
 
     for filepath in find_source_files(args.path):
@@ -107,6 +111,8 @@ def main():
     scan_parser.add_argument("path", help="Directory to scan")
     scan_parser.add_argument("--full", action="store_true",
                              help="Clear and rebuild the graph instead of syncing changes")
+    scan_parser.add_argument("--graph-only", action="store_true",
+                             help="Only sync the graph: no LLM calls, no tests, no fixes")
 
     # log command
     log_parser = subparsers.add_parser("log", help="Show audit log")

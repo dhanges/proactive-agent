@@ -26,11 +26,12 @@ def clear_graph(directory):
     print(f"  Cleared {total} existing nodes.")
 
 
-def crawl(directory, full=False, generate_tests=True):
+def crawl(directory, full=False, generate_tests=True, analyse_complexity=True):
     """
     Sync a repository into the Structure DB. By default this is incremental:
     files whose content hash matches the graph are skipped, and only changed
     functions are re-analysed for complexity. full=True rebuilds from scratch.
+    analyse_complexity=False and generate_tests=False make no LLM calls at all.
     """
     print(f"Crawling: {directory}" + (" (full rebuild)" if full else ""))
     print("─" * 40)
@@ -66,10 +67,11 @@ def crawl(directory, full=False, generate_tests=True):
     print(f"  {len(changed_by_file)} file(s) changed, "
           f"{len(parsed_results) - len(changed_by_file)} unchanged.")
 
-    print("\nPhase 3: Analysing complexity...")
-    from complexity_analyzer import update_complexity_in_graph
-    for filepath, changed in changed_by_file.items():
-        update_complexity_in_graph(filepath, only=changed)
+    if analyse_complexity:
+        print("\nPhase 3: Analysing complexity...")
+        from complexity_analyzer import update_complexity_in_graph
+        for filepath, changed in changed_by_file.items():
+            update_complexity_in_graph(filepath, only=changed)
     print("\n" + "─" * 40)
     print(f"Done. {len(parsed_results)} files in Structure DB.")
 
