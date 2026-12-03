@@ -2,8 +2,9 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y \
-    gcc \
+# git: the branch conflict check reads branches with git diff / cat-file
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc git \
     && rm -rf /var/lib/apt/lists/*
 
 # dependencies first so this layer stays cached when only source changes

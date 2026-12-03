@@ -523,6 +523,20 @@ def _imported_modules(path: str) -> set:
     return imported
 
 
+@app.get("/api/conflicts")
+def get_conflicts(a: str, b: str, base: str = "main", path: str = None):
+    """Functions both branches change since they forked from base. Read-only."""
+    import conflicts
+    path = path or os.getcwd()
+    bad = _check_repo_path(path)
+    if bad:
+        return bad
+    try:
+        return {"status": "ok", **conflicts.find_conflicts(path, a, b, base=base)}
+    except conflicts.GitError as e:
+        return {"status": "error", "message": str(e)}
+
+
 @app.get("/api/analysis/zombies")
 def get_zombie_deps(path: str):
     """Packages declared in requirements.txt but never imported."""

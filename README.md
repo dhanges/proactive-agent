@@ -127,6 +127,8 @@ The web dashboard at `http://localhost:8000` has these panels:
 
 **User Prompt** — Accepts the filepath and a user prompt and queues it to the analyst for consideration.
 
+**Conflicts** — Enter two branches (and a base, default `main`) to list the functions both branches change since they forked.
+
 **Report** — Generate a full analysis report for any repository. Shows dead code, zombie dependencies, high-complexity functions, known bugs, and autonomous fixes applied. Downloadable as markdown with safe deletion steps per finding.
  
 **Pending Fixes** — Validated fixes waiting for review, each with its diff, test results and who triggered it. Approve or Reject (with an optional reason); your name is sent as `X-Actor` and recorded as the decider.
@@ -239,6 +241,7 @@ proactive-agent/
 ├── parser.py                # tree-sitter AST extraction
 ├── graph_writer.py          # Neo4j MERGE writes with stale node cleanup
 ├── resolver.py              # import-aware call resolution
+├── conflicts.py             # branch conflict check (read-only git)
 ├── sandbox.py               # the one sandbox runner (locked-down Docker containers)
 ├── ledger.py                # PostgreSQL audit ledger
 ├── db.py                    # Neo4j connection manager
@@ -273,6 +276,10 @@ python cli.py log --entity find_duplicates
  
 # view structure DB status
 python cli.py status
+
+# functions two branches both change since they forked from base (read-only;
+# exit 1 if there are conflicts, 2 on a git error)
+python cli.py conflicts <branchA> <branchB> [--base main] [--path .]
 
 # planted-issue bench (see Benchmark)
 python cli.py bench [--fake] [--keep]
@@ -342,6 +349,7 @@ For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that retu
 | GET | `/api/feed` | Live pipeline feed messages |
 | GET | `/api/analysis/dead-code` | Undecorated functions with no callers |
 | GET | `/api/analysis/zombies` | Declared deps never imported |
+| GET | `/api/conflicts?a=&b=&base=&path=` | Functions two branches both change |
 | POST | `/api/report` | Full markdown analysis report |
 | GET | `/api/queue/status` | Current pipeline queue state |
 | GET | `/api/fixes` | Proposed fixes (`?status=pending`) |

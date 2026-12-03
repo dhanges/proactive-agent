@@ -108,6 +108,16 @@ Started by `cli.py watch <path>` or `POST /api/watch/start`.
 - If no function's `body_hash` changed (comments or formatting only), the graph is updated and analysis is skipped.
 - Otherwise complexity is re-analysed for the changed functions and the pipeline runs with those functions as its focus.
 
+### Branch conflicts (`conflicts.py`)
+
+Started by `cli.py conflicts <a> <b> [--base main] [--path .]`, `GET /api/conflicts?a=&b=&base=&path=` or the dashboard's Conflicts panel.
+
+1. For each branch, take `git diff --unified=0 -M <merge-base> <branch> -- '*.py'`, where the merge-base is between the branch and `base` (or `origin/<base>` when there is no local branch of that name), so commits made on `base` after the fork are not counted.
+2. Map removed or changed lines to functions using the line ranges at the merge-base, and added lines using the ranges on the branch, which also catches functions new on the branch. Ranges come from `parser.parse_source` on the file at that revision, read with one `git cat-file --batch` call, not from the live graph, which reflects whatever is checked out.
+3. A function changed on both branches is a **direct** conflict.
+
+It is read-only: only `git rev-parse`, `merge-base`, `diff` and `cat-file` run, with `safe.directory` set for the bind-mounted repo. Nothing is checked out, and the working tree, index and current branch are untouched. The CLI exits 1 when conflicts are found and 2 on a git error such as an unknown branch.
+
 ### User prompt (`POST /api/prompt`)
 
 1. Per-client limits (`limits.py`): `PROMPTS_PER_MINUTE` (5) and `PROMPTS_PER_DAY` (50), returning `429` with `Retry-After`; prompts longer than `MAX_PROMPT_CHARS` (2000) return `400`.
@@ -168,6 +178,7 @@ If an LLM call fails (authentication, rate limit, network, or `LLM_DAILY_TOKEN_B
 | GET | `/api/feed` | Live pipeline messages |
 | GET | `/api/queue/status` | Pipeline queue contents |
 | GET | `/api/analysis/dead-code` | Undecorated functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` (decorated ones, such as routes and properties, are usually called by a framework) |
+| GET | `/api/conflicts` | Functions two branches both change since they forked from `base` (`a`, `b`, `base` default `main`, `path` default the API's working directory) |
 | GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported (from `File.imported_modules` in the graph; source files are scanned with `ast` only if the path hasn't been scanned) |
 | POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
 

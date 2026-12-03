@@ -197,7 +197,19 @@ def parse_file(filepath):
     try:
         with open(filepath, "rb") as f:
             source = f.read()
+    except Exception as e:
+        return _failed(filepath, e)
+    return parse_source(source, filepath)
 
+
+def _failed(filepath, error):
+    return {"filepath": filepath, "hash": None, "imports": [], "imported_modules": [],
+            "functions": [], "classes": [], "error": str(error)}
+
+
+def parse_source(source: bytes, filepath: str):
+    """parse_file for content that isn't on disk (e.g. a file at a git revision)."""
+    try:
         tree = parser.parse(source)
         root = tree.root_node
 
@@ -213,12 +225,4 @@ def parse_file(filepath):
         }
 
     except Exception as e:
-        return {
-            "filepath": filepath,
-            "hash": None,
-            "imports": [],
-            "imported_modules": [],
-            "functions": [],
-            "classes": [],
-            "error": str(e)
-        }
+        return _failed(filepath, e)

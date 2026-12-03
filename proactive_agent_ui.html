@@ -210,6 +210,7 @@
     <div class="nav-item" data-panel="sql"><span class="ni">⌥</span> sql query</div>
     <div class="nav-item" data-panel="prompt"><span class="ni">⌘</span> prompt</div>
     <div class="nav-item" data-panel="fixes"><span class="ni">✓</span> pending fixes <span class="nav-badge" id="fixes-badge"></span></div>
+    <div class="nav-item" data-panel="conflicts"><span class="ni">⑂</span> conflicts</div>
     <div class="nav-item" data-panel="report"><span class="ni">⬡</span> report</div>
     <div class="sidebar-section">system</div>
     <div class="nav-item" data-panel="status"><span class="ni">◎</span> db status</div>
@@ -399,6 +400,30 @@
           <button class="btn btn-ghost" id="btn-refresh-fixes">↺ refresh</button>
         </div>
         <div id="fixes-list" style="display:flex;flex-direction:column;gap:12px;"></div>
+      </div>
+    </div>
+
+    <!-- CONFLICTS PANEL -->
+    <div class="panel" id="panel-conflicts">
+      <div class="panel-header">
+        <span style="color:var(--purple);font-size:14px;">⑂</span>
+        <span class="panel-title">branch conflicts</span>
+        <span class="panel-sub" id="conflicts-sub">functions two branches both change (read-only)</span>
+      </div>
+      <div class="panel-body scrollbar-style">
+        <div class="scan-row">
+          <input class="term-input" id="conflicts-a" style="max-width:160px;" placeholder="branch a" autocomplete="off">
+          <input class="term-input" id="conflicts-b" style="max-width:160px;" placeholder="branch b" autocomplete="off">
+          <input class="term-input" id="conflicts-base" style="max-width:120px;" placeholder="base" value="main" autocomplete="off">
+          <input class="term-input" id="conflicts-path" placeholder="repo path (default: the API's working directory)" autocomplete="off">
+          <button class="btn btn-primary" id="btn-conflicts">check</button>
+        </div>
+        <div class="log-table-wrap">
+          <table class="log-table">
+            <thead><tr><th>kind</th><th>file</th><th>function</th><th>detail</th></tr></thead>
+            <tbody id="conflicts-body"><tr><td colspan="4">enter two branches and press check</td></tr></tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -1141,6 +1166,41 @@ document.getElementById('fixes-list').addEventListener('click', e => {
 document.getElementById('btn-refresh-fixes').addEventListener('click', fetchFixes);
 document.querySelector('[data-panel="fixes"]').addEventListener('click', fetchFixes);
 setInterval(fetchFixes, 15000);
+
+// ── Branch conflicts ──────────────────────────────────
+async function checkConflicts() {
+  const val = id => document.getElementById(id).value.trim();
+  const body = document.getElementById('conflicts-body');
+  const sub = document.getElementById('conflicts-sub');
+  if (!val('conflicts-a') || !val('conflicts-b')) {
+    sub.textContent = 'enter both branches';
+    return;
+  }
+  const params = new URLSearchParams({ a: val('conflicts-a'), b: val('conflicts-b'),
+                                       base: val('conflicts-base') || 'main' });
+  if (val('conflicts-path')) params.set('path', val('conflicts-path'));
+  sub.textContent = 'checking…';
+  try {
+    const json = await (await fetch(`/api/conflicts?${params}`)).json();
+    if (json.status !== 'ok') {
+      sub.textContent = json.message || 'error';
+      body.innerHTML = '';
+      return;
+    }
+    sub.textContent = `${json.conflicts.length} conflict(s) between ${json.a} and ${json.b} (base ${json.base})`;
+    body.innerHTML = json.conflicts.length ? json.conflicts.map(c => `
+      <tr>
+        <td style="color:${c.kind === 'direct' ? 'var(--red)' : 'var(--amber)'}">${escHtml(c.kind)}</td>
+        <td>${escHtml(c.file)}</td>
+        <td>${escHtml(c.function)}</td>
+        <td>${escHtml(c.detail)}</td>
+      </tr>`).join('') : '<tr><td colspan="4">no conflicts</td></tr>';
+  } catch (e) {
+    sub.textContent = 'request failed';
+    console.error('checkConflicts error:', e);
+  }
+}
+document.getElementById('btn-conflicts').addEventListener('click', checkConflicts);
 
 // ── Initial loads ─────────────────────────────────────
 fetchStatus();

@@ -109,6 +109,18 @@ def cmd_bench(args):
     sys.exit(bench.main(fake=args.fake, keep=args.keep))
 
 
+def cmd_conflicts(args):
+    """Functions both branches change since they forked from base (read-only)."""
+    import conflicts
+    try:
+        report = conflicts.find_conflicts(args.path, args.a, args.b, base=args.base)
+    except conflicts.GitError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
+    print(conflicts.format_report(report))
+    sys.exit(1 if report["conflicts"] else 0)
+
+
 def cmd_status(args):
     """Show current state of the Structure DB."""
     from db import get_driver
@@ -189,6 +201,14 @@ def main():
     bench_parser.add_argument("--keep", action="store_true",
                               help="Keep the temp copy with the applied fixes")
 
+    # conflicts command: what two branches both change
+    conflicts_parser = subparsers.add_parser(
+        "conflicts", help="Functions two branches both change (exit 1 if any)")
+    conflicts_parser.add_argument("a", help="first branch")
+    conflicts_parser.add_argument("b", help="second branch")
+    conflicts_parser.add_argument("--base", default="main", help="base branch (default main)")
+    conflicts_parser.add_argument("--path", default=".", help="repository (default .)")
+
     args = parser.parse_args()
 
     if args.command == "watch":
@@ -203,6 +223,8 @@ def main():
         cmd_fixes(args)
     elif args.command == "bench":
         cmd_bench(args)
+    elif args.command == "conflicts":
+        cmd_conflicts(args)
     else:
         parser.print_help()
 
