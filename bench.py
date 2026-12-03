@@ -59,7 +59,7 @@ def fake_models() -> dict:
 
 # ── scoring (pure, unit-tested) ──────────────────────────────────────────
 
-def score(targets, outcomes, heldout, speed, stages=None, errors=None) -> dict:
+def score(targets, outcomes, heldout, speed, stages=None, errors=None, tokens=None) -> dict:
     """
     outcomes: {file: {"flagged": [entity], "committed": bool, ...}} per pipeline run
     heldout:  {file: True/False/None} held-out tests after the run
@@ -100,6 +100,7 @@ def score(targets, outcomes, heldout, speed, stages=None, errors=None) -> dict:
         "speedups": {fn: v["speedup"] for fn, v in timed.items()},
         "timed": timed,
         "stages": stages or {},
+        "tokens": tokens or {},
         "errors": list(errors or []),
     }
 
@@ -141,6 +142,13 @@ def format_report(r: dict) -> str:
     lines.append(f"  {'stage':<18} {'n':>3} {'p50':>8} {'p95':>8}")
     for name, s in r["stages"].items():
         lines.append(f"  {name:<18} {s['n']:>3} {_ms(s['p50_ms']):>8} {_ms(s['p95_ms']):>8}")
+    tok = r.get("tokens") or {}
+    if tok.get("by_model") or tok.get("total"):
+        lines.append("")
+        lines.append("Tokens (pipeline stages, by model):")
+        for model, t in sorted(tok.get("by_model", {}).items()):
+            lines.append(f"  {model:<24} in {t['tokens_in']:>7}  out {t['tokens_out']:>6}")
+        lines.append(f"  total LLM tokens this process (incl. scan): {tok.get('total', 0)}")
     if r["errors"]:
         lines.append("")
         lines.append("Errors:")
@@ -213,7 +221,9 @@ def run(fake: bool = False, keep: bool = False) -> dict:
     repo = os.path.join(workdir, "repo")
     shutil.copytree(REPO_DIR, repo)
     errors, outcomes, run_ids, speed, heldout = [], {}, [], {}, {}
-    crawled = False
+    crawled, tokens = False, {}
+    import llm
+    tokens_before = llm.usage_today()["tokens"]
     with _env(env):
         try:
             import ledger
@@ -257,6 +267,8 @@ def run(fake: bool = False, keep: bool = False) -> dict:
                     speed[t.file]["after_s"] = _time(repo, t, errors)
 
             stages = timings.stage_stats(run_ids)
+            tokens = {"by_model": timings.token_totals(run_ids),
+                      "total": llm.usage_today()["tokens"] - tokens_before}
         except Exception as e:
             errors.append(f"bench aborted: {type(e).__name__}: {e}")
             stages = {}
@@ -272,7 +284,7 @@ def run(fake: bool = False, keep: bool = False) -> dict:
             else:
                 shutil.rmtree(workdir, ignore_errors=True)
 
-    return score(targets, outcomes, heldout, speed, stages=stages, errors=errors)
+    return score(targets, outcomes, heldout, speed, stages=stages, errors=errors, tokens=tokens)
 
 
 def main(fake: bool = False, keep: bool = False) -> int:

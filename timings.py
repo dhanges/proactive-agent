@@ -115,3 +115,21 @@ def stage_stats(run_ids) -> dict:
     order = {name: i for i, name in enumerate(STAGES)}
     return {name: {"n": len(ms), "p50_ms": percentile(ms, 50), "p95_ms": percentile(ms, 95)}
             for name, ms in sorted(by_stage.items(), key=lambda kv: order.get(kv[0], 99))}
+
+
+def token_totals(run_ids) -> dict:
+    """{provider/model: {"stages", "tokens_in", "tokens_out"}} over the given runs."""
+    run_ids = list(run_ids)
+    if not run_ids:
+        return {}
+    with _engine().connect() as conn:
+        rows = conn.execute(
+            select(stage_timings.c.model, stage_timings.c.tokens_in, stage_timings.c.tokens_out)
+            .where(stage_timings.c.run_id.in_(run_ids), stage_timings.c.model.is_not(None))).all()
+    totals = {}
+    for model, tin, tout in rows:
+        t = totals.setdefault(model, {"stages": 0, "tokens_in": 0, "tokens_out": 0})
+        t["stages"] += 1
+        t["tokens_in"] += tin or 0
+        t["tokens_out"] += tout or 0
+    return totals

@@ -177,3 +177,14 @@ def test_each_run_gets_its_own_run_id():
     b = AgentState(trigger_type=TriggerType.FILE_WATCH, trigger_file="x.py")
     assert a.run_id and b.run_id and a.run_id != b.run_id
 
+
+
+def test_token_totals_by_model(store):
+    timings.record("a", "analyst", 5, model="openai/gpt-4o", tokens_in=100, tokens_out=10)
+    timings.record("a", "testgen", 5, model="openai/gpt-4.1", tokens_in=50, tokens_out=40)
+    timings.record("a", "architect", 5, model="openai/gpt-4o", tokens_in=200, tokens_out=20)
+    timings.record("a", "commit", 5)
+    timings.record("other", "analyst", 5, model="openai/gpt-4o", tokens_in=999, tokens_out=9)
+    assert timings.token_totals(["a"]) == {
+        "openai/gpt-4o": {"stages": 2, "tokens_in": 300, "tokens_out": 30},
+        "openai/gpt-4.1": {"stages": 1, "tokens_in": 50, "tokens_out": 40}}

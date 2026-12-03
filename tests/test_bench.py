@@ -196,6 +196,13 @@ def test_report_text_has_every_headline_number(targets):
         assert needle in text, needle
 
 
+def test_report_lists_tokens_by_model(targets):
+    tokens = {"by_model": {"openai/gpt-4o": {"stages": 3, "tokens_in": 1500, "tokens_out": 300}},
+              "total": 2100}
+    text = bench.format_report(bench.score(targets, {}, {}, {}, tokens=tokens))
+    assert "openai/gpt-4o" in text and "1500" in text and "2100" in text
+
+
 def test_fake_run_passes_only_when_everything_was_detected_and_fixed(targets):
     perfect = {t.file: outcome([t.function], committed=True)
                for t in targets if t.kind != "decoy"}
