@@ -1,171 +1,186 @@
-from db import get_driver
 import os
+from db import get_driver
+from ignore import is_test_file
 
-def write_file_node(tx, filepath):
-    tx.run("""
-        MERGE (f:File {path: $path})
-        SET f.name = $name
-    """, path=filepath,
-         name=filepath.split("/")[-1])
 
-def write_class(tx, cls, filepath):
-    tx.run("""
-        MERGE (c:Class {name: $name, file: $file})
-        SET c.start_line = $start_line,
-            c.end_line = $end_line,
-            c.is_buggy = false
-    """, name=cls["name"],
-         file=filepath,
-         start_line=cls["start_line"],
-         end_line=cls["end_line"])
+def _entity_rows(parsed_data):
+    """Flatten functions and methods into rows keyed by (label, class, name)."""
+    rows = []
+    for fn in parsed_data["functions"]:
+        rows.append({"label": "Function", "class": None, **fn})
+    for cls in parsed_data["classes"]:
+        for m in cls["methods"]:
+            rows.append({"label": "Method", "class": cls["name"], **m})
+    return rows
 
-def write_method(tx, method, class_name, filepath):
-    tx.run("""
-        MERGE (m:Method {name: $name, class: $class_name, file: $file})
-        SET m.start_line = $start_line,
-            m.end_line = $end_line,
-            m.params = $params,
-            m.is_buggy = false,
-            m.complexity = $complexity
-    """, name=method["name"],
-         class_name=class_name,
-         file=filepath,
-         start_line=method["start_line"],
-         end_line=method["end_line"],
-         params=method["params"],
-         complexity="unknown")
 
-def write_function(tx, fn, filepath):
-    tx.run("""
-        MERGE (f:Function {name: $name, file: $file})
-        SET f.start_line = $start_line,
-            f.end_line = $end_line,
-            f.params = $params,
-            f.is_buggy = false,
-            f.complexity = $complexity
-    """, name=fn["name"],
-         file=filepath,
-         start_line=fn["start_line"],
-         end_line=fn["end_line"],
-         params=fn["params"],
-         complexity="unknown")
+def _key(label, class_name, name):
+    return f"{label}:{class_name or ''}:{name}"
 
-def write_inherits(tx, child_class, parent_class, filepath):
-    tx.run("""
-        MATCH (child:Class {name: $child, file: $file})
-        MATCH (parent:Class {name: $parent})
-        MERGE (child)-[:INHERITS]->(parent)
-    """, child=child_class,
-         parent=parent_class,
-         file=filepath)
 
-def write_has_member(tx, class_name, method_name, filepath):
+def _update_file_tx(tx, parsed_data):
+    fp = parsed_data["filepath"]
+    rows = _entity_rows(parsed_data)
+    for r in rows:
+        r["key"] = _key(r["label"], r["class"], r["name"])
+
+    old_hashes = {
+        _key(r["label"], r["cls"], r["name"]): r["body_hash"]
+        for r in tx.run("""
+            MATCH (n) WHERE n.file = $fp AND (n:Function OR n:Method)
+            RETURN labels(n)[0] AS label, n.class AS cls,
+                   n.name AS name, n.body_hash AS body_hash
+        """, fp=fp)
+    }
+
+    # nodes — complexity and is_buggy are only reset when the body changed,
+    # so unchanged functions keep their analysis between saves
     tx.run("""
-        MATCH (c:Class {name: $class_name, file: $file})
-        MATCH (m:Method {name: $method_name, class: $class_name, file: $file})
+        MERGE (f:File {path: $fp})
+        SET f.name = $name, f.hash = $hash, f.language = 'python'
+    """, fp=fp, name=os.path.basename(fp), hash=parsed_data["hash"])
+
+    tx.run("""
+        UNWIND $classes AS c
+        MERGE (n:Class {name: c.name, file: $fp})
+        SET n.start_line = c.start_line, n.end_line = c.end_line,
+            n.superclasses = c.superclasses
+    """, fp=fp, classes=parsed_data["classes"])
+
+    for label, extra_key in (("Function", ""), ("Method", ", class: r.class")):
+        tx.run(f"""
+            UNWIND $rows AS r
+            MERGE (n:{label} {{name: r.name, file: $fp{extra_key}}})
+            WITH n, r, coalesce(n.body_hash, '') <> r.body_hash AS changed
+            SET n.complexity       = CASE WHEN changed THEN 'unknown' ELSE n.complexity END,
+                n.complexity_score = CASE WHEN changed THEN null ELSE n.complexity_score END,
+                n.is_buggy         = CASE WHEN changed THEN false ELSE coalesce(n.is_buggy, false) END,
+                n.start_line = r.start_line, n.end_line = r.end_line,
+                n.params = r.params, n.calls = r.calls,
+                n.body_hash = r.body_hash
+        """, fp=fp, rows=[r for r in rows if r["label"] == label])
+
+    # stale nodes — keyed by label+class+name so a method and a function
+    # with the same name don't shadow each other
+    current_keys = [r["key"] for r in rows]
+    tx.run("""
+        MATCH (n) WHERE n.file = $fp AND (n:Function OR n:Method)
+        AND NOT (labels(n)[0] + ':' + coalesce(n.class, '') + ':' + n.name) IN $keys
+        DETACH DELETE n
+    """, fp=fp, keys=current_keys)
+    tx.run("""
+        MATCH (n:Class) WHERE n.file = $fp AND NOT n.name IN $names
+        DETACH DELETE n
+    """, fp=fp, names=[c["name"] for c in parsed_data["classes"]])
+
+    # outgoing edges: drop and rebuild from the fresh parse
+    tx.run("""
+        MATCH (n)-[e:CALLS|INHERITS|HAS_MEMBER]->()
+        WHERE n.file = $fp DELETE e
+    """, fp=fp)
+    tx.run("""
+        MATCH (:File {path: $fp})-[e:CONTAINS]->() DELETE e
+    """, fp=fp)
+
+    tx.run("""
+        MATCH (f:File {path: $fp})
+        MATCH (e) WHERE e.file = $fp AND (e:Function OR e:Class)
+        MERGE (f)-[:CONTAINS]->(e)
+    """, fp=fp)
+    tx.run("""
+        MATCH (c:Class {file: $fp})
+        MATCH (m:Method {file: $fp}) WHERE m.class = c.name
         MERGE (c)-[:HAS_MEMBER]->(m)
-    """, class_name=class_name,
-         method_name=method_name,
-         file=filepath)
-
-def write_calls(tx, caller_name, caller_class, callee_name, filepath):
+    """, fp=fp)
     tx.run("""
-        MATCH (caller)
-        WHERE caller.name = $caller AND caller.file = $file
-        AND (caller:Function OR caller:Method)
-        MATCH (callee)
-        WHERE callee.name = $callee
+        MATCH (child:Class {file: $fp})
+        UNWIND coalesce(child.superclasses, []) AS parent_name
+        MATCH (parent:Class {name: parent_name})
+        MERGE (child)-[:INHERITS]->(parent)
+    """, fp=fp)
+    tx.run("""
+        MATCH (caller) WHERE caller.file = $fp AND (caller:Function OR caller:Method)
+        UNWIND coalesce(caller.calls, []) AS callee_name
+        MATCH (callee) WHERE callee.name = callee_name
         AND (callee:Function OR callee:Method)
         MERGE (caller)-[:CALLS]->(callee)
-    """, caller=caller_name,
-         callee=callee_name,
-         file=filepath)
+    """, fp=fp)
 
-def write_file_contains(tx, filepath, entity_name, entity_type):
-    tx.run(f"""
-        MATCH (f:File {{path: $filepath}})
-        MATCH (e:{entity_type} {{name: $name, file: $filepath}})
-        MERGE (f)-[:CONTAINS]->(e)
-    """, filepath=filepath, name=entity_name)
-def cleanup_stale_nodes(filepath: str, current_function_names: list):
+    # incoming edges: callers/subclasses in OTHER files that reference a
+    # name defined here pick up the edge without re-parsing those files
+    tx.run("""
+        MATCH (callee) WHERE callee.file = $fp AND (callee:Function OR callee:Method)
+        MATCH (caller) WHERE caller.file <> $fp
+        AND (caller:Function OR caller:Method)
+        AND callee.name IN coalesce(caller.calls, [])
+        MERGE (caller)-[:CALLS]->(callee)
+    """, fp=fp)
+    tx.run("""
+        MATCH (parent:Class {file: $fp})
+        MATCH (child:Class) WHERE child.file <> $fp
+        AND parent.name IN coalesce(child.superclasses, [])
+        MERGE (child)-[:INHERITS]->(parent)
+    """, fp=fp)
+
+    changed = [r["name"] for r in rows
+               if old_hashes.get(r["key"]) != r["body_hash"]]
+    removed = [k.split(":", 2)[2] for k in old_hashes if k not in current_keys]
+    return changed, removed
+
+
+def get_file_hash(filepath: str):
+    with get_driver().session() as session:
+        row = session.run("MATCH (f:File {path: $fp}) RETURN f.hash AS hash",
+                          fp=filepath).single()
+        return row["hash"] if row else None
+
+
+def update_file(parsed_data) -> dict:
     """
-    Remove Neo4j nodes for functions that no longer exist in the file.
-    Called by crawler after parsing to keep graph in sync.
+    Incrementally sync one parsed file into the graph in a single
+    transaction: upsert nodes, delete stale ones, rebuild this file's
+    outgoing edges and re-link incoming edges from other files.
+
+    Returns {"skipped": bool, "changed": [names], "removed": [names]}.
+    "changed" lists functions/methods whose semantic body_hash differs,
+    so comment- or formatting-only edits produce an empty list.
     """
-    driver = get_driver()
-    with driver.session() as session:
-        result = session.run("""
-            MATCH (n)
-            WHERE n.file = $filepath
-            AND (n:Function OR n:Method)
-            RETURN n.name AS name
-        """, filepath=filepath)
-
-        graph_names = {row['name'] for row in result}
-        current_names = set(current_function_names)
-        stale_names = graph_names - current_names
-
-        if stale_names:
-            print(f"  [Graph] Removing stale nodes: {stale_names}")
-            for name in stale_names:
-                session.run("""
-                    MATCH (n)
-                    WHERE n.file = $filepath AND n.name = $name
-                    DETACH DELETE n
-                """, filepath=filepath, name=name)
-
-def write_relationships(parsed_data):
-    """Write all relationships after all nodes exist."""
-    driver = get_driver()
     filepath = parsed_data["filepath"]
-    
-    if 'generated_tests' in filepath:
-        return
-    if os.path.basename(filepath).startswith('test_'):
-        return
-    if parsed_data["error"]:
-        return
-
-    with driver.session() as session:
-        for cls in parsed_data["classes"]:
-            for parent in cls["superclasses"]:
-                session.execute_write(write_inherits, cls["name"], parent, filepath)
-            for method in cls["methods"]:
-                session.execute_write(write_has_member, cls["name"], method["name"], filepath)
-                session.execute_write(write_file_contains, filepath, cls["name"], "Class")
-                for call in method["calls"]:
-                    session.execute_write(write_calls, method["name"], cls["name"], call, filepath)
-        for fn in parsed_data["functions"]:
-            session.execute_write(write_file_contains, filepath, fn["name"], "Function")
-            for call in fn.get("calls", []):
-                session.execute_write(write_calls, fn["name"], None, call, filepath)
-
-def write_graph(parsed_data):
-    """Write nodes only — call write_relationships separately after all nodes exist."""
-    driver = get_driver()
-    filepath = parsed_data["filepath"]
-    
-    if 'generated_tests' in filepath:
-        return
-    if os.path.basename(filepath).startswith('test_'):
-        return
+    if "generated_tests" in filepath.split(os.sep) or is_test_file(filepath):
+        return {"skipped": True, "changed": [], "removed": []}
     if parsed_data["error"]:
         print(f"  Skipping {filepath} — parse error: {parsed_data['error']}")
-        return
+        return {"skipped": True, "changed": [], "removed": []}
 
-    with driver.session() as session:
-        session.execute_write(write_file_node, filepath)
-        for cls in parsed_data["classes"]:
-            session.execute_write(write_class, cls, filepath)
-            for method in cls["methods"]:
-                session.execute_write(write_method, method, cls["name"], filepath)
-        for fn in parsed_data["functions"]:
-            session.execute_write(write_function, fn, filepath)
+    if parsed_data["hash"] and parsed_data["hash"] == get_file_hash(filepath):
+        return {"skipped": True, "changed": [], "removed": []}
 
-    print(f"  Written: {filepath} — {len(parsed_data['classes'])} classes, {len(parsed_data['functions'])} functions")
-    current_names = (
-        [f['name'] for f in parsed_data['functions']] +
-        [m['name'] for cls in parsed_data['classes']
-         for m in cls['methods']]
-    )
-    cleanup_stale_nodes(parsed_data['filepath'], current_names)
+    with get_driver().session() as session:
+        changed, removed = session.execute_write(_update_file_tx, parsed_data)
+
+    print(f"  Written: {filepath} — {len(parsed_data['classes'])} classes, "
+          f"{len(parsed_data['functions'])} functions, "
+          f"{len(changed)} changed, {len(removed)} removed")
+    return {"skipped": False, "changed": changed, "removed": removed}
+
+
+def remove_file(filepath: str):
+    """Remove a deleted file and everything it defined from the graph."""
+    with get_driver().session() as session:
+        session.run("""
+            MATCH (n) WHERE n.file = $fp OR (n:File AND n.path = $fp)
+            DETACH DELETE n
+        """, fp=filepath)
+    print(f"  Removed from graph: {filepath}")
+
+
+def remove_missing_files(directory: str, present: list):
+    """Drop File nodes under directory whose file no longer exists on disk."""
+    with get_driver().session() as session:
+        rows = session.run("""
+            MATCH (f:File) WHERE f.path STARTS WITH $dir RETURN f.path AS path
+        """, dir=directory)
+        missing = {r["path"] for r in rows} - set(present)
+    for path in missing:
+        remove_file(path)
+    return missing

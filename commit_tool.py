@@ -1,15 +1,36 @@
 import json
 import os
+import tempfile
+from fsutil import match_owner
 from ledger import write_log
 from agent_state import AgentState, PipelineState
 
 
 def apply_fix_to_disk(filepath: str, new_content: str):
-    """Write the validated fix to the real file on disk."""
-    with open(filepath, "w") as f:
-        f.write(new_content)
+    """
+    Atomically write the validated fix to the real file on disk.
+    The expected hash is registered first, so the watcher recognises this
+    write as the agent's own and does not re-trigger the pipeline.
+    """
+    from watcher import mark_committed
+    mark_committed(filepath, new_content)
+
+    directory = os.path.dirname(os.path.abspath(filepath))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".proactive-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(new_content)
+        if os.path.exists(filepath):
+            os.chmod(tmp_path, os.stat(filepath).st_mode)
+            match_owner(tmp_path, filepath)
+        os.replace(tmp_path, filepath)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
     print(f"  [Commit] Fix applied to: {filepath}")
-    
+
+
 
 def commit_tool(state: AgentState):
     """
@@ -47,10 +68,11 @@ def commit_tool(state: AgentState):
         "retry_count":       state.retry_count,
     }
 
+    # apply first: the ledger must only record fixes that actually landed
+    apply_fix_to_disk(issue.affected_file, state.fix)
+
     write_log(entry)
     print(f"  [Commit] Audit entry written to Postgres.")
-
-    apply_fix_to_disk(issue.affected_file, state.fix)
 
     # update Neo4j — mark entities as fixed
     driver = get_driver()

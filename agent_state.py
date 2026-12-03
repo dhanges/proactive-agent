@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from enum import Enum
 
@@ -50,6 +50,9 @@ class AgentState:
     trigger_type: TriggerType
     trigger_file: str
     user_prompt: Optional[str] = None
+    # functions whose semantic body changed in this save (None = not known,
+    # e.g. a user prompt or a full scan — analyse the whole file)
+    changed_entities: Optional[list] = None
     issue_report: Optional[IssueReport] = None
     fix: Optional[str] = None
     complexity_after: Optional[str] = None

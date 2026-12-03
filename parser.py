@@ -1,5 +1,6 @@
 import tree_sitter_python as tspython
 from tree_sitter import Language, Parser
+from hashing import body_hash, content_hash
 
 PY_LANGUAGE = Language(tspython.language())
 parser = Parser(PY_LANGUAGE)
@@ -46,6 +47,7 @@ def extract_functions(source, root):
                 "calls": find_calls(source, child),
                 "start_line": child.start_point[0] + 1,
                 "end_line": child.end_point[0] + 1,
+                "body_hash": body_hash(get_text(source, child)),
             })
     return functions
 
@@ -78,6 +80,7 @@ def extract_classes(source, root):
                         "calls": find_calls(source, item),
                         "start_line": item.start_point[0] + 1,
                         "end_line": item.end_point[0] + 1,
+                        "body_hash": body_hash(get_text(source, item)),
                     })
 
             classes.append({
@@ -99,6 +102,7 @@ def parse_file(filepath):
 
         return {
             "filepath": filepath,
+            "hash": content_hash(source),
             "imports": extract_imports(source, root),
             "functions": extract_functions(source, root),
             "classes": extract_classes(source, root),
@@ -108,6 +112,7 @@ def parse_file(filepath):
     except Exception as e:
         return {
             "filepath": filepath,
+            "hash": None,
             "imports": [],
             "functions": [],
             "classes": [],

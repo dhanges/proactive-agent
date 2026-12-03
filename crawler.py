@@ -1,84 +1,87 @@
 import os
 from parser import parse_file
-from graph_writer import write_graph
+from graph_writer import update_file, remove_missing_files
 from db import close_driver
+from ignore import find_source_files, reload_repo_spec
 from test_generator import generate_tests_for_repo
 
 
 def find_python_files(directory):
-    python_files = []
-    for root, dirs, files in os.walk(directory):
-        # skip hidden folders, venv, generated tests, and pycache
-        dirs[:] = [d for d in dirs
-                   if not d.startswith('.')
-                   and d not in ('venv', 'generated_tests', '__pycache__')]
-        for file in files:
-            # skip test files
-            if file.endswith('.py') and not file.startswith('test_'):
-                full_path = os.path.join(root, file)
-                python_files.append(full_path)
-    return python_files
+    return find_source_files(directory)
 
 
-def crawl(directory):
-    print(f"Crawling: {directory}")
-    print("─" * 40)
-    
-    print("Phase 0: Clearing existing graph...")
+def clear_graph(directory):
     from db import get_driver
-    driver = get_driver()
-    with driver.session() as session:
-        count_result = session.run("""
-        MATCH (n)
-        WHERE n.file STARTS WITH $directory
-        RETURN count(n) AS total
-    """, directory=directory)
-        total = count_result.single()["total"]
-    
+    with get_driver().session() as session:
+        total = session.run("""
+            MATCH (n) WHERE n.file STARTS WITH $directory
+                         OR (n:File AND n.path STARTS WITH $directory)
+            RETURN count(n) AS total
+        """, directory=directory).single()["total"]
         session.run("""
-        MATCH (n)
-        WHERE n.file STARTS WITH $directory
-        DETACH DELETE n
-    """, directory=directory)
+            MATCH (n) WHERE n.file STARTS WITH $directory
+                         OR (n:File AND n.path STARTS WITH $directory)
+            DETACH DELETE n
+        """, directory=directory)
     print(f"  Cleared {total} existing nodes.")
+
+
+def crawl(directory, full=False, generate_tests=True):
+    """
+    Sync a repository into the Structure DB. By default this is incremental:
+    files whose content hash matches the graph are skipped, and only changed
+    functions are re-analysed for complexity. full=True rebuilds from scratch.
+    """
+    print(f"Crawling: {directory}" + (" (full rebuild)" if full else ""))
+    print("─" * 40)
+    reload_repo_spec()
+
+    if full:
+        print("Phase 0: Clearing existing graph...")
+        clear_graph(directory)
+
     files = find_python_files(directory)
     print(f"Found {len(files)} Python files\n")
-    parsed_results = []
 
-    # parse all files first
+    removed = remove_missing_files(directory, files)
+    if removed:
+        print(f"Removed {len(removed)} deleted file(s) from the graph.\n")
+
     print("Phase 1: Parsing all files...")
+    parsed_results = []
     for filepath in files:
         result = parse_file(filepath)
         parsed_results.append(result)
         if result["error"]:
             print(f"  ERROR: {filepath} — {result['error']}")
-        else:
-            print(f"  Parsed: {filepath} — "
-                  f"{len(result['classes'])} classes, "
-                  f"{len(result['functions'])} functions")
 
-    # write all nodes and relationship(pass1 and 2)
-    print("\nPhase 2: Writing nodes to Neo4j...")
+    # update_file rebuilds a file's outgoing edges and re-links incoming
+    # edges from files already written, so one pass covers every relationship
+    print("\nPhase 2: Syncing graph...")
+    changed_by_file = {}
     for result in parsed_results:
-        write_graph(result)
-    from graph_writer import write_relationships
-    for result in parsed_results:
-        write_relationships(result)
+        update = update_file(result)
+        if not update["skipped"]:
+            changed_by_file[result["filepath"]] = update["changed"]
+    print(f"  {len(changed_by_file)} file(s) changed, "
+          f"{len(parsed_results) - len(changed_by_file)} unchanged.")
 
     print("\nPhase 3: Analysing complexity...")
     from complexity_analyzer import update_complexity_in_graph
-    for filepath in [r["filepath"] for r in parsed_results if not r["error"]]:
-        update_complexity_in_graph(filepath)
-    print("\n─" * 40)
-    print(f"Done. {len(parsed_results)} files written to Structure DB.")
+    for filepath, changed in changed_by_file.items():
+        update_complexity_in_graph(filepath, only=changed)
+    print("\n" + "─" * 40)
+    print(f"Done. {len(parsed_results)} files in Structure DB.")
 
-    print("\nPhase 4: Generating tests...")
-    generate_tests_for_repo(directory)
+    if generate_tests:
+        print("\nPhase 4: Generating tests...")
+        generate_tests_for_repo(directory, only=list(changed_by_file) if not full else None)
 
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) < 2:
-        print("Usage: python crawler.py <directory>")
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not args:
+        print("Usage: python crawler.py <directory> [--full]")
         sys.exit(1)
-    crawl(sys.argv[1])
+    crawl(args[0], full="--full" in sys.argv)

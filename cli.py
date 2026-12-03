@@ -16,18 +16,13 @@ def cmd_scan(args):
     from orchestrator import run_pipeline
     import os
 
-    print(f"Scanning: {args.path}")
-    crawl(args.path)
+    from ignore import find_source_files
 
-    for root, dirs, files in os.walk(args.path):
-        dirs[:] = [d for d in dirs
-                   if not d.startswith('.')
-                   and d != 'venv'
-                   and d != 'generated_tests']
-        for file in files:
-            if file.endswith('.py') and not file.startswith('test_'):
-                filepath = os.path.join(root, file)
-                run_pipeline(filepath)
+    print(f"Scanning: {args.path}")
+    crawl(args.path, full=args.full)
+
+    for filepath in find_source_files(args.path):
+        run_pipeline(filepath)
 
 
 def cmd_log(args):
@@ -110,6 +105,8 @@ def main():
     # scan command
     scan_parser = subparsers.add_parser("scan", help="One-time scan")
     scan_parser.add_argument("path", help="Directory to scan")
+    scan_parser.add_argument("--full", action="store_true",
+                             help="Clear and rebuild the graph instead of syncing changes")
 
     # log command
     log_parser = subparsers.add_parser("log", help="Show audit log")

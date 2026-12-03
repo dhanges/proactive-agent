@@ -1,6 +1,7 @@
 import os
 import threading
-from collections import deque
+from collections import OrderedDict
+from hashing import file_hash
 from agent_state import AgentState, TriggerType, PipelineState
 from analyst_agent import analyst_agent
 from architect_agent import architect_agent
@@ -10,8 +11,53 @@ from commit_tool import commit_tool, log_failure
 MAX_RETRIES = 3
 
 _pipeline_running = False
-_pipeline_queue   = deque()
 _queue_lock       = threading.Lock()
+
+# Pending runs keyed so repeats collapse into one entry:
+#   ("file", realpath)                     — saves of the same file
+#   ("prompt", realpath, normalized text)  — the same prompt for the same file
+# value: {"file", "prompt", "changed"}
+_pipeline_queue = OrderedDict()
+
+# realpath -> file hash at the start of the last run, so a queued run whose
+# file is back to an already-analysed state (save, then undo) is dropped
+_last_analyzed = {}
+
+
+def _queue_key(trigger_file, user_prompt):
+    path = os.path.realpath(trigger_file)
+    if user_prompt:
+        return ("prompt", path, " ".join(user_prompt.lower().split()))
+    return ("file", path)
+
+
+def _enqueue(trigger_file, user_prompt, changed_entities):
+    """Add or merge a pending run. Caller holds _queue_lock."""
+    key = _queue_key(trigger_file, user_prompt)
+    existing = _pipeline_queue.get(key)
+    if existing:
+        # merge: a function changed in an earlier save must still be analysed
+        if existing["changed"] is None or changed_entities is None:
+            existing["changed"] = None
+        else:
+            existing["changed"] = sorted(set(existing["changed"]) | set(changed_entities))
+        return False
+    _pipeline_queue[key] = {"file": trigger_file, "prompt": user_prompt,
+                            "changed": changed_entities}
+    return True
+
+
+def _next_runnable():
+    """Pop the next queued run that still has work to do. Caller holds _queue_lock."""
+    while _pipeline_queue:
+        key, item = _pipeline_queue.popitem(last=False)
+        path = key[1]
+        if not os.path.exists(path):
+            continue
+        if key[0] == "file" and file_hash(path) == _last_analyzed.get(path):
+            continue
+        return item
+    return None
 
 
 def _add_feed(tag: str, msg: str):
@@ -23,7 +69,8 @@ def _add_feed(tag: str, msg: str):
         pass
 
 
-def run_pipeline(trigger_file: str, user_prompt: str = None):
+def run_pipeline(trigger_file: str, user_prompt: str = None,
+                 changed_entities: list = None):
     """
     Main pipeline coordinator.
     Called by watcher on every file save, or by /api/prompt.
@@ -33,16 +80,18 @@ def run_pipeline(trigger_file: str, user_prompt: str = None):
     """
     global _pipeline_running
 
-    # Queue guard — if busy, add to queue and return
+    # Queue guard — if busy, add to (or merge into) the queue and return
     with _queue_lock:
         if _pipeline_running:
-            _pipeline_queue.append((trigger_file, user_prompt))
+            added = _enqueue(trigger_file, user_prompt, changed_entities)
             _add_feed('warn',
                 f'pipeline busy — '
-                f'<strong>{os.path.basename(trigger_file)}</strong> queued '
+                f'<strong>{os.path.basename(trigger_file)}</strong> '
+                f'{"queued" if added else "merged into queued run"} '
                 f'({len(_pipeline_queue)} waiting)')
             return None
         _pipeline_running = True
+        _last_analyzed[os.path.realpath(trigger_file)] = file_hash(trigger_file)
 
     state = None
 
@@ -57,7 +106,8 @@ def run_pipeline(trigger_file: str, user_prompt: str = None):
         state = AgentState(
             trigger_type=trigger_type,
             trigger_file=trigger_file,
-            user_prompt=user_prompt
+            user_prompt=user_prompt,
+            changed_entities=changed_entities
         )
 
         # Analyst identifies one issue
@@ -97,14 +147,6 @@ def run_pipeline(trigger_file: str, user_prompt: str = None):
                 print(f"\n[Pipeline] SUCCESS. Fix committed.")
                 print(f"[Pipeline] {state.issue_report.complexity_before}"
                       f" → {state.complexity_after}")
-
-                # prevent watcher from re-triggering on our own commit
-                try:
-                    from watcher import mark_committed
-                    mark_committed(state.issue_report.affected_file)
-                except ImportError:
-                    pass
-
                 return state
 
             state.retry_count += 1
@@ -112,26 +154,21 @@ def run_pipeline(trigger_file: str, user_prompt: str = None):
                   f"Retry {state.retry_count}/{MAX_RETRIES}...")
 
     finally:
-        # Always release lock regardless of what happened
-        _pipeline_running = False
-
-        # Run next queued item if any
-        next_item = None
+        # Release the running flag and pick the next item atomically, so a
+        # concurrent trigger can't slip in between
         with _queue_lock:
-            if _pipeline_queue:
-                next_item = _pipeline_queue.popleft()
-                if _pipeline_queue:
-                    _add_feed('info',
-                        f'{len(_pipeline_queue)} item(s) still queued')
+            _pipeline_running = False
+            next_item = _next_runnable()
+            if next_item and _pipeline_queue:
+                _add_feed('info', f'{len(_pipeline_queue)} item(s) still queued')
 
         if next_item:
-            next_file, next_prompt = next_item
             _add_feed('info',
                 f'running queued: '
-                f'<strong>{os.path.basename(next_file)}</strong>')
+                f'<strong>{os.path.basename(next_item["file"])}</strong>')
             threading.Thread(
                 target=run_pipeline,
-                args=(next_file, next_prompt),
+                args=(next_item["file"], next_item["prompt"], next_item["changed"]),
                 daemon=True
             ).start()
 
