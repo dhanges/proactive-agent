@@ -156,8 +156,11 @@ A call to `helper()` links to every function or method named `helper` in the gra
 **Top-level functions and class methods only**
 Nested functions, lambdas and module-level code are not graph nodes.
 
-**Sandbox copies only the fixed file's directory**
+**The sandbox copies only the fixed file's directory**
 Imports from other folders of the repository do not resolve during validation.
+
+**Imports are not in the graph**
+The unused-dependency check scans source files with Python's `ast` module instead.
 
 **Test regeneration conflicts**
 Generated tests are written before the first validation attempt. Because on retries, it was observed that different test regenerations can conflict with each other. The Architect receives the previous failure output as context to guide a different approach.
@@ -168,8 +171,14 @@ Tests are generated for the entire file but fixes target one function. Pre-exist
 **Single function fix per pipeline run**
 The Analyst reports one issue per run — the most severe( a runtime error is more severe than performance optimisation). Multiple issues in the same file are fixed sequentially across successive file saves.
 
-**LLM hallucination on bug detection**
-When no complexity issues exist, the Analyst scans all functions for bugs. GPT-4o occasionally flags non-issues (e.g. a function returning an item instead of a boolean when the name implies search). Prompt constraints reduce this, but do not eliminate it.
+**The Analyst can flag non-issues**
+Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean.
+
+**The API container runs as root with the host Docker socket mounted**
+This is effectively root access on the host. Sandbox containers are memory-capped but otherwise unrestricted; isolating the sandbox further is planned.
+
+**The same LLM writes the fix and the tests that validate it**
+Generated tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a test can still encode the model's misunderstanding.
 
 **Docker-in-Docker path constraints**
 The sandbox runs via the host Docker socket. Temp files must be in /tmp (shared between the API container and host). Files in other container-only paths are not visible to sandbox containers.

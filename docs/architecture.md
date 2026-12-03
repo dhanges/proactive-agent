@@ -89,7 +89,7 @@ Started by `cli.py watch <path>` or `POST /api/watch/start`.
 One run executes at a time. Further requests are queued: repeated saves of the same file, or the same prompt for the same file, merge into one entry with the union of changed functions, and a queued file run is dropped if the file is back to the state last analysed.
 
 1. **Analyst** (`analyst_agent.py`): reads the file's functions and `CALLS` edges from the graph plus the source, and asks the LLM for at most one issue in strict priority order: runtime error, logic bug, the user's request, then O(n²)-or-worse complexity. For watch triggers it focuses on the changed functions. The result is an `IssueReport`; affected nodes are flagged `is_buggy`.
-2. **Architect** (`architect_agent.py`): reads the entity's callers, callees and class from the graph and asks the LLM for a complete replacement function with the same behaviour. The replacement is spliced in at the function's start and end lines from the graph, and a unified diff is produced. On a retry, the previous validation output is included.
+2. **Architect** (`architect_agent.py`): reads the entity's callers, callees and class from the graph and asks the LLM for a complete replacement function that fixes the issue and keeps the same signature. The replacement is spliced in at the function's start and end lines from the graph, and a unified diff is produced. On a retry, the previous validation output is included.
 3. **Test generation** runs again before the first validation attempt.
 4. **Validator** (`validation_agent.py`):
    - Rejects a fix that does not parse, without starting Docker.
@@ -147,3 +147,6 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 - **The sandbox copies only the fixed file's directory.** Imports from other folders of the repository do not resolve during validation.
 - **Python only.** Only `.py` files are parsed.
 - **Imports are not in the graph.** The unused-dependency check scans source files with Python's `ast` module instead.
+- **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers are memory-capped but otherwise unrestricted; isolating the sandbox further is planned.
+- **The same LLM writes the fix and the tests that validate it.** Generated tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong, but a test can still encode the model's misunderstanding.
+- **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them.
