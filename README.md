@@ -127,7 +127,7 @@ The web dashboard at `http://localhost:8000` has these panels:
 
 **User Prompt** — Accepts the filepath and a user prompt and queues it to the analyst for consideration.
 
-**Conflicts** — Enter two branches (and a base, default `main`) to list the functions both branches change since they forked.
+**Conflicts** — Enter two branches (and a base, default `main`) to list direct conflicts (a function both branches change) and semantic ones (one branch changes a function's parameters or return statements, the other adds or changes a call to it).
 
 **Report** — Generate a full analysis report for any repository. Shows dead code, zombie dependencies, high-complexity functions, known bugs, and autonomous fixes applied. Downloadable as markdown with safe deletion steps per finding.
  
@@ -277,8 +277,9 @@ python cli.py log --entity find_duplicates
 # view structure DB status
 python cli.py status
 
-# functions two branches both change since they forked from base (read-only;
-# exit 1 if there are conflicts, 2 on a git error)
+# direct conflicts (a function changed on both branches) and semantic ones
+# (one branch changes a function's signature or returns, the other adds or
+# changes a call to it); read-only; exit 1 if any, 2 on a git error
 python cli.py conflicts <branchA> <branchB> [--base main] [--path .]
 
 # planted-issue bench (see Benchmark)
@@ -349,7 +350,7 @@ For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that retu
 | GET | `/api/feed` | Live pipeline feed messages |
 | GET | `/api/analysis/dead-code` | Undecorated functions with no callers |
 | GET | `/api/analysis/zombies` | Declared deps never imported |
-| GET | `/api/conflicts?a=&b=&base=&path=` | Functions two branches both change |
+| GET | `/api/conflicts?a=&b=&base=&path=` | Direct and semantic conflicts between two branches |
 | POST | `/api/report` | Full markdown analysis report |
 | GET | `/api/queue/status` | Current pipeline queue state |
 | GET | `/api/fixes` | Proposed fixes (`?status=pending`) |

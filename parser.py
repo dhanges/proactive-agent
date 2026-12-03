@@ -24,27 +24,33 @@ def _receiver(source, obj):
     return "?"
 
 
-def find_call_refs(source, node, refs=None):
+def find_call_refs(source, node, refs=None, with_lines=False):
     """
-    Every call in a function as {"name", "receiver"}. Like the original
-    extractor it does not descend into a call's arguments or receiver.
+    Every call in a function as {"name", "receiver"} (plus "start"/"end"
+    lines with with_lines). Like the original extractor it does not descend
+    into a call's arguments or receiver.
     """
     if refs is None:
         refs = []
     if node.type == "call":
         func_node = node.child_by_field_name("function")
+        ref = None
         if func_node:
             if func_node.type == "attribute":
                 attr = func_node.child_by_field_name("attribute")
                 obj = func_node.child_by_field_name("object")
                 if attr:
-                    refs.append({"name": get_text(source, attr),
-                                 "receiver": _receiver(source, obj) if obj else "?"})
+                    ref = {"name": get_text(source, attr),
+                           "receiver": _receiver(source, obj) if obj else "?"}
             elif func_node.type == "identifier":
-                refs.append({"name": get_text(source, func_node), "receiver": ""})
+                ref = {"name": get_text(source, func_node), "receiver": ""}
+        if ref is not None:
+            if with_lines:
+                ref["start"], ref["end"] = node.start_point[0] + 1, node.end_point[0] + 1
+            refs.append(ref)
         return refs
     for child in node.children:
-        find_call_refs(source, child, refs)
+        find_call_refs(source, child, refs, with_lines)
     return refs
 
 
@@ -192,6 +198,21 @@ def extract_classes(source, root):
             "end_line": outer.end_point[0] + 1,
         })
     return classes
+
+def call_sites(source: bytes) -> dict:
+    """{(class or None, name): [{"name", "receiver", "start", "end"}]} for one file."""
+    root = parser.parse(source).root_node
+    sites = {}
+    for d, _, _ in _definitions(source, root, "function_definition"):
+        sites[(None, get_text(source, d.child_by_field_name("name")))] = \
+            find_call_refs(source, d, with_lines=True)
+    for c, _, _ in _definitions(source, root, "class_definition"):
+        class_name = get_text(source, c.child_by_field_name("name"))
+        for d, _, _ in _definitions(source, c.child_by_field_name("body"), "function_definition"):
+            sites[(class_name, get_text(source, d.child_by_field_name("name")))] = \
+                find_call_refs(source, d, with_lines=True)
+    return sites
+
 
 def parse_file(filepath):
     try:

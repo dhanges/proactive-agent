@@ -115,6 +115,10 @@ Started by `cli.py conflicts <a> <b> [--base main] [--path .]`, `GET /api/confli
 1. For each branch, take `git diff --unified=0 -M <merge-base> <branch> -- '*.py'`, where the merge-base is between the branch and `base` (or `origin/<base>` when there is no local branch of that name), so commits made on `base` after the fork are not counted.
 2. Map removed or changed lines to functions using the line ranges at the merge-base, and added lines using the ranges on the branch, which also catches functions new on the branch. Ranges come from `parser.parse_source` on the file at that revision, read with one `git cat-file --batch` call, not from the live graph, which reflects whatever is checked out.
 3. A function changed on both branches is a **direct** conflict.
+4. A **semantic** conflict is when one branch changes a function's contract and the other adds or changes a call to it:
+   - **Contract change:** the parameters (`ast.dump` of the arguments, including defaults and annotations) or the return expressions differ between the merge-base and the branch, or the function was removed. Body-only edits don't count.
+   - **New or changed call:** a call whose lines are among the other branch's added lines, inside a function that branch changed, and that resolves to the changed function. Resolution uses `resolver.py` (the Block 5 rules) over every Python file on that branch, read with `git ls-tree` and `cat-file`. So `from amounts import parse_amount as pa; pa()` is found, while a call to a different module's `parse_amount` is not.
+   - It is checked in both directions, one call hop only. The report names both functions, both branches and the kind of change (`signature`, `returns`, `removed`).
 
 It is read-only: only `git rev-parse`, `merge-base`, `diff` and `cat-file` run, with `safe.directory` set for the bind-mounted repo. Nothing is checked out, and the working tree, index and current branch are untouched. The CLI exits 1 when conflicts are found and 2 on a git error such as an unknown branch.
 
@@ -178,7 +182,7 @@ If an LLM call fails (authentication, rate limit, network, or `LLM_DAILY_TOKEN_B
 | GET | `/api/feed` | Live pipeline messages |
 | GET | `/api/queue/status` | Pipeline queue contents |
 | GET | `/api/analysis/dead-code` | Undecorated functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` (decorated ones, such as routes and properties, are usually called by a framework) |
-| GET | `/api/conflicts` | Functions two branches both change since they forked from `base` (`a`, `b`, `base` default `main`, `path` default the API's working directory) |
+| GET | `/api/conflicts` | Direct and semantic conflicts between two branches since they forked from `base` (`a`, `b`, `base` default `main`, `path` default the API's working directory) |
 | GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported (from `File.imported_modules` in the graph; source files are scanned with `ast` only if the path hasn't been scanned) |
 | POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
 

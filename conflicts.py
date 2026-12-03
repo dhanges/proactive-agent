@@ -1,5 +1,10 @@
 """
-Branch conflict check: which functions do two branches both change?
+Branch conflict check between two branches.
+
+  direct    both branches change the same function
+  semantic  one branch changes a function's parameters or return statements
+            (or removes it), the other adds or changes a call that resolves
+            to it (resolver.py, on that branch's own tree, one hop)
 
 For each branch, `git diff <merge-base>...<branch>` hunks are mapped to
 functions: removed or modified lines through the function line ranges at
@@ -12,12 +17,14 @@ Read-only: only `git diff`, `git merge-base`, `git rev-parse` and
 `git cat-file` are used; nothing is checked out and the working tree, index
 and current branch are never touched.
 """
+import ast
 import os
 import re
 import subprocess
 from dataclasses import dataclass, field
 
-from parser import parse_source
+from parser import call_sites, parse_source
+from resolver import Index
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -158,14 +165,138 @@ def branch_changes(repo, base, branch) -> BranchChanges:
     return changes
 
 
+# ── semantic conflicts ───────────────────────────────────────────────────
+
+def _returns(node):
+    """Return expressions of a function, in order, skipping nested definitions."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(child, ast.Return):
+            yield ast.dump(child.value) if child.value is not None else "None"
+        yield from _returns(child)
+
+
+def contracts(source: bytes) -> dict:
+    """{(class or None, name): (signature, returns)} compared formatting-insensitively."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    out = {}
+
+    def add(cls, fn):
+        out[(cls, fn.name)] = (ast.dump(fn.args), tuple(_returns(fn)))
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(None, node)
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add(node.name, item)
+    return out
+
+
+def contract_changes(changes: BranchChanges) -> dict:
+    """{(path, class, name): "signature" | "returns" | "removed"} for functions
+    the branch changed whose parameters or return statements differ."""
+    found = {}
+    for path, f in changes.files.items():
+        old = changes.old_sources.get(f["old_path"])
+        if old is None:
+            continue
+        new = changes.new_sources.get(path)
+        before, after = contracts(old), contracts(new) if new is not None else {}
+        for key, (signature, returns) in before.items():
+            if (path, *key) not in changes.changed:
+                continue
+            if key not in after:
+                found[(path, *key)] = "removed"
+            elif after[key][0] != signature:
+                found[(path, *key)] = "signature"
+            elif after[key][1] != returns:
+                found[(path, *key)] = "returns"
+    return found
+
+
+def branch_index(repo, rev) -> Index:
+    """Call-resolution index over every Python file at a revision."""
+    root = os.path.abspath(repo)
+    names = [n for n in _git(repo, "ls-tree", "-r", "--name-only", rev).splitlines()
+             if n.endswith(".py")]
+    sources = read_files(repo, rev, names)
+    return Index.from_parsed([parse_source(src, os.path.join(root, rel))
+                              for rel, src in sources.items()])
+
+
+def changed_calls(repo, changes: BranchChanges, targets) -> list:
+    """
+    [(caller path, class, name, target key)] for calls the branch added or
+    changed (the call's lines are among its added lines) that resolve, on
+    that branch, to one of `targets`.
+    """
+    root = os.path.abspath(repo)
+    index, found = None, []
+    for path, f in changes.files.items():
+        source = changes.new_sources.get(path)
+        if source is None or not f["new"]:
+            continue
+        for (cls, name), refs in call_sites(source).items():
+            if (path, cls, name) not in changes.changed:
+                continue
+            for ref in refs:
+                if not any(ref["start"] <= n <= ref["end"] for n in f["new"]):
+                    continue
+                if index is None:
+                    index = branch_index(repo, changes.head)
+                for _, tfile, tcls, tname in index.resolve_call(
+                        os.path.join(root, path), cls, ref):
+                    key = (os.path.relpath(tfile, root), tcls, tname)
+                    if key in targets:
+                        found.append((path, cls, name, key))
+    return found
+
+
+_VERBS = {"signature": "changes the signature of", "returns": "changes what {f} returns",
+          "removed": "removes"}
+
+
+def _semantic(contract_branch, call_branch, repo):
+    changed = contract_changes(contract_branch)
+    if not changed:
+        return []
+    out = []
+    for cpath, ccls, cname, key in changed_calls(repo, call_branch, set(changed)):
+        tpath, tcls, tname = key
+        fn, caller = display(tcls, tname), display(ccls, cname)
+        verb = _VERBS[changed[key]]
+        action = verb.format(f=fn) if "{f}" in verb else f"{verb} {fn}"
+        out.append({
+            "kind": "semantic", "file": tpath, "function": fn,
+            "caller_file": cpath, "caller": caller, "change": changed[key],
+            "branches": [contract_branch.branch, call_branch.branch],
+            "detail": f"{contract_branch.branch} {action}; {call_branch.branch} "
+                      f"adds or changes a call to it in {cpath}:{caller}"})
+    return out
+
+
 def find_conflicts(repo, a, b, base="main") -> dict:
-    """Functions changed on both branches since each forked from base."""
+    """
+    Direct: functions changed on both branches since each forked from base.
+    Semantic: one branch changes a function's parameters or return statements
+    (or removes it) and the other adds or changes a call that resolves to it.
+    """
     ca, cb = branch_changes(repo, base, a), branch_changes(repo, base, b)
     found = [{"kind": "direct", "file": path, "function": display(cls, name),
               "branches": [a, b],
               "detail": f"{display(cls, name)} is changed on both {a} and {b}"}
              for path, cls, name in sorted(ca.changed & cb.changed,
                                            key=lambda k: (k[0], k[1] or "", k[2]))]
+    semantic = _semantic(ca, cb, repo) + _semantic(cb, ca, repo)
+    unique = {(c["file"], c["function"], c["caller_file"], c["caller"],
+               tuple(c["branches"])): c for c in semantic}
+    found += [unique[k] for k in sorted(unique)]
     return {"a": a, "b": b, "base": base, "conflicts": found}
 
 
@@ -175,5 +306,8 @@ def format_report(report: dict) -> str:
         return f"{head}\n  No conflicts."
     lines = [head]
     for c in report["conflicts"]:
-        lines.append(f"  {c['kind'].upper():<9} {c['file']}:{c['function']:<30} {c['detail']}")
+        where = f"{c['file']}:{c['function']}"
+        if c["kind"] == "semantic":
+            where += f" <- {c['caller_file']}:{c['caller']}"
+        lines.append(f"  {c['kind'].upper():<9} {where:<40} {c['detail']}")
     return "\n".join(lines)
