@@ -129,6 +129,7 @@ CONSTRAINTS:
 - Do not simplify or stub out functionality to achieve better complexity.
 - If a function prints output, the fix must print identical output.
 - Do not change the function signature unless absolutely necessary
+- Keep the function's decorators exactly as they are; the source above starts at the first decorator and fixed_function replaces it from there
 - Do not add imports inside the function
 - complexity_after must use standard Big-O notation
 - If the fix requires a new import, add it to explanation so it can be handled separately

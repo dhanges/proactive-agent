@@ -45,8 +45,10 @@ def _update_file_tx(tx, parsed_data, root, link=True):
     tx.run("""
         MERGE (f:File {path: $fp})
         SET f.name = $name, f.hash = $hash, f.language = 'python', f.root = $root,
+            f.graph_version = $version,
             f.imports_json = $imports, f.imported_modules = $modules
     """, fp=fp, name=os.path.basename(fp), hash=parsed_data["hash"], root=root,
+         version=GRAPH_VERSION,
          imports=json.dumps(parsed_data.get("imports", [])),
          modules=parsed_data.get("imported_modules", []))
 
@@ -54,7 +56,7 @@ def _update_file_tx(tx, parsed_data, root, link=True):
         UNWIND $classes AS c
         MERGE (n:Class {name: c.name, file: $fp})
         SET n.start_line = c.start_line, n.end_line = c.end_line,
-            n.superclasses = c.superclasses
+            n.superclasses = c.superclasses, n.decorators = c.decorators
     """, fp=fp, classes=parsed_data["classes"])
 
     for label, extra_key in (("Function", ""), ("Method", ", class: r.class")):
@@ -67,6 +69,7 @@ def _update_file_tx(tx, parsed_data, root, link=True):
                 n.is_buggy         = CASE WHEN changed THEN false ELSE coalesce(n.is_buggy, false) END,
                 n.start_line = r.start_line, n.end_line = r.end_line,
                 n.params = r.params, n.calls = r.calls, n.call_refs = r.call_refs,
+                n.decorators = r.decorators,
                 n.body_hash = r.body_hash
         """, fp=fp, rows=[r for r in rows if r["label"] == label])
 
@@ -126,6 +129,10 @@ def _update_file_tx(tx, parsed_data, root, link=True):
     removed = [k.split(":", 2)[2] for k in old_hashes if k not in current_keys]
     return changed, removed
 
+
+# bump when the parser or node schema changes, so unchanged files are
+# rewritten once on the next scan (2: imports and call refs, 3: decorators)
+GRAPH_VERSION = 3
 
 _indexes_ready = False
 
@@ -268,13 +275,13 @@ def _root_for(filepath: str) -> str:
 
 
 def get_file_hash(filepath: str):
-    """The stored hash, or None when the file was written before import-aware
-    resolution (no root or imports recorded), so it gets rewritten once."""
+    """The stored hash, or None when the file was written by an older parser
+    (graph_version below GRAPH_VERSION), so it gets rewritten once."""
     with get_driver().session() as session:
         row = session.run("""
             MATCH (f:File {path: $fp})
-            RETURN f.hash AS hash, f.root IS NOT NULL AND f.imports_json IS NOT NULL AS current
-        """, fp=filepath).single()
+            RETURN f.hash AS hash, coalesce(f.graph_version, 0) >= $version AS current
+        """, fp=filepath, version=GRAPH_VERSION).single()
         return row["hash"] if row and row["current"] else None
 
 

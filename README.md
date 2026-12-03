@@ -94,7 +94,7 @@ Stores the validated fix as a `pending` proposal in PostgreSQL (`proposed_fixes`
 
 **Relationships:** CONTAINS (File → Function/Class), HAS_MEMBER (Class → Method), INHERITS (Class → Class), CALLS (Function/Method → Function/Method, resolved through imports), IMPORTS (File → File, for modules in the same repository)
 
-**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line, params, calls, call_refs, body_hash
+**Key properties on Function/Method nodes:** complexity, complexity_score, is_buggy, start_line, end_line, params, calls, call_refs, decorators, body_hash. Decorated definitions (`@property`, `@app.get(...)`) are included, and their line range starts at the first decorator.
 
 **Call resolution:** a call links to what the file actually imports under that name (following re-exports and aliases), else to a function defined in the same file, else to a name defined only once in the repository; otherwise it gets no edge. `self.m()` resolves within the class and its bases, and `super().m()` resolves through the bases. An import of an outside package (`os`, `requests`) never links to a same-named repository function.
 
@@ -184,9 +184,6 @@ Nested functions, lambdas and module-level code are not graph nodes.
 
 **The sandbox ignores the target repo's own pytest config and conftest.py**
 Tests that depend on the repo's fixtures or pytest plugins won't run there.
-
-**Decorated functions and methods are not graph nodes**
-Definitions with a decorator (`@property`, `@staticmethod`, `@app.get(...)`) are skipped by the parser, so they have no node and no edges.
 
 **Test regeneration conflicts**
 Generated tests are written before the first validation attempt. Because on retries, it was observed that different test regenerations can conflict with each other. The Architect receives the previous failure output as context to guide a different approach.
@@ -342,7 +339,7 @@ For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that retu
 | POST | `/api/sql` | Run SELECT against audit ledger |
 | GET | `/api/graph/check` | Check if path is crawled |
 | GET | `/api/feed` | Live pipeline feed messages |
-| GET | `/api/analysis/dead-code` | Functions with no callers |
+| GET | `/api/analysis/dead-code` | Undecorated functions with no callers |
 | GET | `/api/analysis/zombies` | Declared deps never imported |
 | POST | `/api/report` | Full markdown analysis report |
 | GET | `/api/queue/status` | Current pipeline queue state |

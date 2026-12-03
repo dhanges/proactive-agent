@@ -121,3 +121,45 @@ def test_zombie_check_uses_the_graph_imports(repo):
     body = TestClient(api.app).get("/api/analysis/zombies", params={"path": repo}).json()
     assert "requests" in body["imported"]
     assert "unused_pkg" in body["zombies"] and "requests" not in body["zombies"]
+
+
+def test_decorated_definitions_are_nodes_and_not_dead_code(repo):
+    from fastapi.testclient import TestClient
+
+    import api
+    from crawler import crawl
+    from db import get_driver
+    write(repo, "routes.py", """
+        class App:
+            def get(self, path):
+                return lambda f: f
+        app = App()
+
+        @app.get("/items")
+        def list_items():
+            return []
+
+        def never_called():
+            return 1
+    """)
+    crawl(repo, generate_tests=False, analyse_complexity=False)
+    with get_driver().session() as s:
+        row = s.run("MATCH (f:Function {name: 'list_items'}) WHERE f.file STARTS WITH $r "
+                    "RETURN f.decorators AS d", r=repo).single()
+    assert row["d"] == ["app.get"]
+    body = TestClient(api.app).get("/api/analysis/dead-code", params={"path": repo}).json()
+    names = {r["name"] for r in body["data"]}
+    assert "never_called" in names and "list_items" not in names
+
+
+def test_files_from_an_older_parser_are_rewritten_once(repo):
+    from crawler import crawl
+    from db import get_driver
+    from graph_writer import update_file
+    from parser import parse_file
+    crawl(repo, generate_tests=False, analyse_complexity=False)
+    path = os.path.join(repo, "a.py")
+    with get_driver().session() as s:
+        s.run("MATCH (f:File {path: $p}) SET f.graph_version = 2", p=path)
+    assert update_file(parse_file(path))["skipped"] is False
+    assert update_file(parse_file(path))["skipped"] is True

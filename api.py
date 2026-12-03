@@ -472,6 +472,9 @@ def get_dead_code(path: str):
                        'run', 'setup', 'start']
                 AND NOT n.name STARTS WITH 'test_'
                 AND NOT n.name IN reachable_names
+                // decorated definitions (routes, properties, fixtures) are
+                // usually called by a framework, not by code in the repo
+                AND size(coalesce(n.decorators, [])) = 0
                 RETURN n.name AS name, n.file AS file,
                 n.start_line AS line
                 ORDER BY n.file, n.start_line
@@ -596,6 +599,9 @@ def generate_report(req: ScanRequest):
                                    'run', 'setup', 'start']
                 AND NOT n.name STARTS WITH 'test_'
                 AND NOT n.name IN reachable_names
+                // decorated definitions (routes, properties, fixtures) are
+                // usually called by a framework, not by code in the repo
+                AND size(coalesce(n.decorators, [])) = 0
                 RETURN n.name AS name, n.file AS file,
                 n.start_line AS line
                 ORDER BY n.file, n.start_line

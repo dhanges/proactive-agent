@@ -255,8 +255,7 @@ def test_self_method_missing_from_the_class_chain_creates_no_edge(tmp_path):
 
 
 def test_class_attribute_call(tmp_path):
-    # undecorated on purpose: decorated definitions are not graph nodes yet
-    write(tmp_path, "a.py", "class Thing:\n    def build():\n        pass\n")
+    write(tmp_path, "a.py", "class Thing:\n    @staticmethod\n    def build():\n        pass\n")
     c = write(tmp_path, "c.py", "from a import Thing\ndef run():\n    Thing.build()\n")
     assert calls_from(index_of(tmp_path), c, "run") == [("Method", "a.py", "Thing", "build")]
 

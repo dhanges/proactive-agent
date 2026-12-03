@@ -25,8 +25,8 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 | Node | Key properties |
 |---|---|
 | `File` | `path`, `name`, `hash` (content hash), `language`, `root` (the repository it belongs to), `imports_json` (every import statement, structured), `imported_modules` (top-level modules of absolute imports) |
-| `Class` | `name`, `file`, `start_line`, `end_line`, `superclasses` |
-| `Function` | `name`, `file`, `start_line`, `end_line`, `params`, `calls` (bare names), `call_refs` (each call with its receiver: `""`, `self`, `mod`, `super()`, `?` for anything else), `body_hash`, `complexity`, `complexity_score`, `is_buggy` |
+| `Class` | `name`, `file`, `start_line`, `end_line`, `superclasses`, `decorators` |
+| `Function` | `name`, `file`, `start_line`, `end_line`, `params`, `calls` (bare names), `call_refs` (each call with its receiver: `""`, `self`, `mod`, `super()`, `?` for anything else), `decorators` (outermost first, without arguments: `app.get`, `property`), `body_hash`, `complexity`, `complexity_score`, `is_buggy` |
 | `Method` | as `Function`, plus `class` |
 
 | Relationship | Meaning |
@@ -38,6 +38,8 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 | `(File)-[:IMPORTS]->(File)` | Imports a module in the same repository |
 
 `body_hash` is a hash of the function's AST with comments, docstring and formatting removed, so only edits that can change behaviour change it.
+
+Decorated functions, methods and classes are nodes like any other. Their line range starts at the first decorator, and the decorators are part of `body_hash`. A fix replaces the whole unit, and the Architect is told to keep the decorators. Calls made inside a decorator expression (`@app.get("/x")`) are not counted as calls made by the function.
 
 #### Call resolution (`resolver.py`)
 
@@ -82,7 +84,7 @@ Started by `cli.py scan <path> [--full] [--graph-only]` or `POST /api/scan` (one
 2. Remove graph entries for files that no longer exist.
 3. Parse each file with tree-sitter (`parser.py`): imports (module, imported names, aliases, relative level), top-level functions, and classes with their methods, parameters and calls (name and receiver).
 4. Sync each file into the graph (`graph_writer.update_file`):
-   - A file whose content hash matches the graph is skipped. Files written before call resolution existed (no `root` recorded) are rewritten once.
+   - A file whose content hash matches the graph is skipped, unless an older parser wrote it (`File.graph_version` below the current version), in which case it is rewritten once.
    - Otherwise one transaction upserts nodes, deletes stale ones, and rebuilds the file's `CONTAINS`, `HAS_MEMBER` and `INHERITS` edges.
    - It returns the functions whose `body_hash` changed.
    - After all files are written, `graph_writer.relink` resolves `CALLS` and `IMPORTS` once for the changed files (see Call resolution).
@@ -163,7 +165,7 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 | GET | `/api/graph/check` | Whether a path has been scanned |
 | GET | `/api/feed` | Live pipeline messages |
 | GET | `/api/queue/status` | Pipeline queue contents |
-| GET | `/api/analysis/dead-code` | Functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` |
+| GET | `/api/analysis/dead-code` | Undecorated functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` (decorated ones, such as routes and properties, are usually called by a framework) |
 | GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported (from `File.imported_modules` in the graph; source files are scanned with `ast` only if the path hasn't been scanned) |
 | POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
 
@@ -196,7 +198,6 @@ With `--fake`, the analyst, architect, testgen and complexity agents use the rou
 
 - **Calls on objects of unknown type are only linked when the method name is unique in the repository.** There is no type inference, so `obj.save()` gets no edge when several classes define `save`, and a unique name can still be linked wrongly (`websocket.close()` to the only repository `close`). Constructor calls create no edge.
 - **Top-level functions and class methods only.** Nested functions, lambdas and module-level code are not graph nodes.
-- **Decorated functions and methods are not graph nodes.** Definitions with a decorator (`@property`, `@staticmethod`, `@app.get(...)`) are skipped by the parser, so they have no node and no edges.
 - **Python only.** Only `.py` files are parsed.
 - **The sandbox ignores the target repo's own pytest config and conftest.py.** Tests that depend on the repo's fixtures or pytest plugins won't run there.
 - **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.

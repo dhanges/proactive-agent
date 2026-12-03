@@ -108,66 +108,89 @@ def imported_modules(imports):
                    if i["level"] == 0 and i["module"]})
 
 
+def _unwrap(node):
+    """(definition, outer) for a node, unwrapping a decorated_definition;
+    `outer` also spans the decorators."""
+    if node.type != "decorated_definition":
+        return node, node
+    return node.child_by_field_name("definition"), node
+
+
+def _decorator_names(source, node):
+    """Decorators outermost first, without call arguments ("app.get", "property")."""
+    names = []
+    if node.type != "decorated_definition":
+        return names
+    for child in node.children:
+        if child.type != "decorator":
+            continue
+        expr = next((c for c in child.children if c.is_named), None)
+        if expr is None:
+            continue
+        if expr.type == "call":
+            expr = expr.child_by_field_name("function") or expr
+        names.append(get_text(source, expr))
+    return names
+
+
+def _definitions(source, parent, kind):
+    """(definition, outer, decorators) for each `kind` definition directly in parent."""
+    for child in parent.children:
+        definition, outer = _unwrap(child)
+        if definition is not None and definition.type == kind:
+            yield definition, outer, _decorator_names(source, outer)
+
+
+def _function_entry(source, definition, outer, decorators):
+    name_node = definition.child_by_field_name("name")
+    params_node = definition.child_by_field_name("parameters")
+    return {
+        "name": get_text(source, name_node),
+        "params": [
+            get_text(source, p) for p in params_node.children
+            if p.is_named and p.type == "identifier"
+        ],
+        # calls in the body only: a decorator's call runs at definition time
+        "calls": find_calls(source, definition),
+        "call_refs": find_call_refs(source, definition),
+        "decorators": decorators,
+        # the range and hash cover the decorators, so a fix replaces the
+        # whole unit and changing a decorator counts as a change
+        "start_line": outer.start_point[0] + 1,
+        "end_line": outer.end_point[0] + 1,
+        "body_hash": body_hash(get_text(source, outer)),
+    }
+
+
 def extract_functions(source, root):
-    functions = []
-    for child in root.children:
-        if child.type == "function_definition":
-            name_node = child.child_by_field_name("name")
-            params_node = child.child_by_field_name("parameters")
-            functions.append({
-                "name": get_text(source, name_node),
-                "params": [
-                    get_text(source, p) for p in params_node.children
-                    if p.is_named and p.type == "identifier"
-                ],
-                "calls": find_calls(source, child),
-                "call_refs": find_call_refs(source, child),
-                "start_line": child.start_point[0] + 1,
-                "end_line": child.end_point[0] + 1,
-                "body_hash": body_hash(get_text(source, child)),
-            })
-    return functions
+    return [_function_entry(source, d, o, decs)
+            for d, o, decs in _definitions(source, root, "function_definition")]
+
 
 def extract_classes(source, root):
     classes = []
-    for child in root.children:
-        if child.type == "class_definition":
-            name_node = child.child_by_field_name("name")
-            class_name = get_text(source, name_node)
+    for child, outer, decorators in _definitions(source, root, "class_definition"):
+        class_name = get_text(source, child.child_by_field_name("name"))
 
-            superclasses = []
-            args_node = child.child_by_field_name("superclasses")
-            if args_node:
-                for arg in args_node.children:
-                    if arg.is_named and arg.type == "identifier":
-                        superclasses.append(get_text(source, arg))
+        superclasses = []
+        args_node = child.child_by_field_name("superclasses")
+        if args_node:
+            for arg in args_node.children:
+                if arg.is_named and arg.type == "identifier":
+                    superclasses.append(get_text(source, arg))
 
-            methods = []
-            body = child.child_by_field_name("body")
-            for item in body.children:
-                if item.type == "function_definition":
-                    method_name_node = item.child_by_field_name("name")
-                    method_params_node = item.child_by_field_name("parameters")
-                    methods.append({
-                        "name": get_text(source, method_name_node),
-                        "params": [
-                            get_text(source, p) for p in method_params_node.children
-                            if p.is_named and p.type == "identifier"
-                        ],
-                        "calls": find_calls(source, item),
-                        "call_refs": find_call_refs(source, item),
-                        "start_line": item.start_point[0] + 1,
-                        "end_line": item.end_point[0] + 1,
-                        "body_hash": body_hash(get_text(source, item)),
-                    })
+        body = child.child_by_field_name("body")
+        methods = [_function_entry(source, d, o, decs)
+                   for d, o, decs in _definitions(source, body, "function_definition")]
 
-            classes.append({
-                "name": class_name,
-                "superclasses": superclasses,
-                "methods": methods,
-                "start_line": child.start_point[0] + 1,
-                "end_line": child.end_point[0] + 1,
-            })
+        classes.append({
+            "name": class_name,
+            "superclasses": superclasses,
+            "methods": methods,
+            "decorators": decorators,
+            "start_line": outer.start_point[0] + 1,
+            "end_line": outer.end_point[0] + 1,
+        })
     return classes
 
 def parse_file(filepath):
