@@ -3,7 +3,15 @@ import tempfile
 import shutil
 import os
 
-client = docker.from_env()
+_client = None
+
+
+def _docker():
+    # connect lazily so importing this module doesn't require a Docker daemon
+    global _client
+    if _client is None:
+        _client = docker.from_env()
+    return _client
 
 def run_in_sandbox(original_file: str, patched_code: str) -> dict:
     """
@@ -26,7 +34,7 @@ def run_in_sandbox(original_file: str, patched_code: str) -> dict:
 
         print(f"  [Sandbox] Running {filename} in container...")
 
-        container = client.containers.run(
+        container = _docker().containers.run(
             image="python:3.11-slim",
             command=f"python /code/{filename}",
             volumes={tmp_dir: {"bind": "/code", "mode": "ro"}},
