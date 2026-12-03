@@ -31,8 +31,17 @@ class LLMResult:
     stop_reason: str = None
 
 
-class BudgetExceeded(RuntimeError):
+class LLMError(RuntimeError):
+    """An LLM call could not be made; the pipeline fails the run cleanly."""
+
+
+class BudgetExceeded(LLMError):
     pass
+
+
+class ProviderError(LLMError):
+    """The provider call failed: auth, rate limit, network, bad request, ..."""
+
 
 
 def _load_config():
@@ -191,6 +200,8 @@ def _fake_complete(model, prompt, max_tokens, temperature, opts):
     if os.path.isfile(path):
         with open(path) as f:
             text = f.read()
+        if text.startswith("#raise:"):  # simulate a provider failure in tests
+            raise RuntimeError(text[len("#raise:"):].strip())
     elif os.path.isdir(folder):
         text = _routed_fixture(folder, agent, model, prompt)
     else:
@@ -216,8 +227,14 @@ def complete(agent: str, prompt: str, max_tokens: int = 2000,
     adapter = _ADAPTERS.get(cfg["provider"])
     if not adapter:
         raise ValueError(f"unknown LLM provider '{cfg['provider']}' for {agent}")
-    result = adapter(cfg["model"], prompt, max_tokens, temperature,
-                     {**cfg.get("options", {}), **opts, "_agent": agent})
+    try:
+        result = adapter(cfg["model"], prompt, max_tokens, temperature,
+                         {**cfg.get("options", {}), **opts, "_agent": agent})
+    except FakeFixtureMissing:
+        raise  # a broken test setup, not an outage
+    except Exception as e:
+        raise ProviderError(
+            f"{cfg['provider']}/{cfg['model']}: {type(e).__name__}: {e}") from e
     _record_usage(result)
     import timings
     timings.record_llm(result)  # attributed to the pipeline stage running now, if any

@@ -300,6 +300,7 @@ SELECT timestamp,         -- when the commit happened
        retry_count,       -- architect retries needed
        triggered_by,      -- git user.email (watch) or X-Actor header (API)
        approved_by,       -- reviewer, auto-apply, or NULL for failed runs
+       error_message,     -- why a failed run failed (e.g. the LLM provider error)
        improvement,       -- human-readable summary
        sandbox_output     -- full pytest output
 FROM audit_ledger

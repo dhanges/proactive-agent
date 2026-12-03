@@ -1,3 +1,4 @@
+import html
 import os
 import threading
 from collections import OrderedDict
@@ -6,7 +7,8 @@ from agent_state import AgentState, TriggerType, PipelineState
 from analyst_agent import analyst_agent
 from architect_agent import architect_agent
 from validation_agent import validation_agent
-from commit_tool import commit_tool, log_failure
+from commit_tool import commit_tool, log_failure, log_error
+from llm import LLMError
 import timings
 
 MAX_RETRIES = 3
@@ -97,6 +99,7 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
         _last_analyzed[os.path.realpath(trigger_file)] = file_hash(trigger_file)
 
     state = None
+    stage = "start"
 
     try:
         print(f"\n{'='*50}")
@@ -115,6 +118,7 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
         )
 
         # Analyst identifies one issue
+        stage = "analyst"
         with timings.stage(state.run_id, "analyst"):
             state = analyst_agent(state)
 
@@ -126,6 +130,7 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
         # Architect + Validator retry loop
         while state.retry_count < MAX_RETRIES:
 
+            stage = "architect"
             with timings.stage(state.run_id, "architect", attempt=state.retry_count):
                 state = architect_agent(state)
 
@@ -137,12 +142,15 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
             # generate tests only on first attempt — reused on retries
             if state.retry_count == 0:
                 from test_generator import generate_tests_for_file
+                stage = "testgen"
                 with timings.stage(state.run_id, "testgen"):
                     generate_tests_for_file(state.issue_report.affected_file)
 
+            stage = "validate"
             state = validation_agent(state)
 
             if state.validation_result.passed:
+                stage = "commit"
                 with timings.stage(state.run_id, "commit", attempt=state.retry_count):
                     commit_tool(state)
 
@@ -165,6 +173,16 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
             state.retry_count += 1
             print(f"\n[Pipeline] Validation failed. "
                   f"Retry {state.retry_count}/{MAX_RETRIES}...")
+
+    except LLMError as e:
+        # auth, rate limit, network or budget: fail this run cleanly, keep the
+        # queue moving (the finally below still starts the next queued run)
+        print(f"\n[Pipeline] FAILED in {stage}: {e}")
+        log_error(state, stage, e)
+        _add_feed('fail',
+            f'<strong>{os.path.basename(trigger_file)}</strong> — '
+            f'LLM error in {stage}: {html.escape(str(e))}')
+        return state
 
     finally:
         # Release the running flag and pick the next item atomically, so a

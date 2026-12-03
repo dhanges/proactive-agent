@@ -70,6 +70,8 @@ class AgentState:
     proposal_id: Optional[int] = None
     # groups this run's rows in stage_timings
     run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    # set when the run failed on an LLM provider error (auth, rate limit, network)
+    error: Optional[str] = None
 
     def __post_init__(self):
         self.triggered_by = (self.triggered_by or "").strip() or "unknown"

@@ -167,3 +167,46 @@ def log_failure(state: AgentState):
     print(f"  [Commit] Cleared is_buggy flags after failure.")
     state.state = PipelineState.FAILED
     print(f"  [Commit] Failed run logged.")
+
+
+def log_error(state: AgentState, stage: str, error: Exception):
+    """
+    Record a run that stopped on an LLM provider error (auth, rate limit,
+    network, budget): a failed ledger row with the error, and the analyst's
+    is_buggy flags cleared. Never raises, so the queue keeps moving.
+    """
+    issue = state.issue_report
+    entry = {
+        "trigger_type":      state.trigger_type.value,
+        "trigger_file":      state.trigger_file,
+        "user_prompt":       state.user_prompt,
+        "issue_type":        issue.issue_type.value if issue else "error",
+        "issue_description": issue.description if issue else f"LLM call failed in {stage}",
+        "affected_file":     issue.affected_file if issue else state.trigger_file,
+        "line_start":        issue.line_start if issue else None,
+        "line_end":          issue.line_end if issue else None,
+        "diff":              "",
+        "entities_changed":  json.dumps(issue.entities_involved if issue else []),
+        "complexity_before": issue.complexity_before if issue else None,
+        "complexity_after":  None,
+        "improvement":       f"FAILED — LLM provider error in {stage}",
+        "validation_passed": False,
+        "sandbox_output":    None,
+        "error_message":     str(error),
+        "tests_run":         0,
+        "tests_passed":      0,
+        "retry_count":       state.retry_count,
+        "triggered_by":      state.triggered_by,
+        "approved_by":       None,
+    }
+    try:
+        write_log(entry)
+    except Exception as e:
+        print(f"  [Commit] Could not write the failed run to the ledger: {e}")
+    if issue:
+        try:
+            set_graph_flags(issue.affected_file, issue.entities_involved, False)
+        except Exception as e:
+            print(f"  [Commit] Could not clear is_buggy flags: {e}")
+    state.error = str(error)
+    state.state = PipelineState.FAILED

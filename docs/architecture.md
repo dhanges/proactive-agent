@@ -60,7 +60,7 @@ Absolute imports are matched against module paths in the repository. When severa
 
 ### Audit ledger (Postgres)
 
-Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count), who caused it (`triggered_by`) and who approved it (`approved_by`: the reviewer, `auto-apply`, or empty for failed runs), and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only on `audit_ledger`, `proposed_fixes` and `stage_timings` is created for the SQL console.
+Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count), who caused it (`triggered_by`) and who approved it (`approved_by`: the reviewer, `auto-apply`, or empty for failed runs), `error_message` for failed runs, and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only on `audit_ledger`, `proposed_fixes` and `stage_timings` is created for the SQL console.
 
 ### Review queue (Postgres)
 
@@ -135,7 +135,9 @@ One run executes at a time. Further requests are queued: repeated saves of the s
 
    With `AUTO_APPLY=true` the review step is skipped: the fix is written, ledgered with `approved_by = auto-apply`, and the graph updated immediately.
 
-The architect and validator get up to 3 attempts. If all fail, a failure row is written to the ledger and the `is_buggy` flags are cleared. Progress is posted to an in-memory feed (last 500 messages) that the dashboard polls.
+The architect and validator get up to 3 attempts. If all fail, a failure row is written to the ledger and the `is_buggy` flags are cleared.
+
+If an LLM call fails (authentication, rate limit, network, or `LLM_DAILY_TOKEN_BUDGET` reached), `llm.complete` raises an `LLMError` and the run stops at that stage. A failed ledger row records the stage in `improvement` and the error in `error_message`, the analyst's `is_buggy` flags are cleared, the feed shows the error, and the next queued run starts. Any other exception is a bug and still propagates. A missing fake fixture stays loud too. Progress is posted to an in-memory feed (last 500 messages) that the dashboard polls.
 
 ## LLM layer (`llm.py`, `models.yaml`)
 

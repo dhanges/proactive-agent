@@ -243,6 +243,8 @@ def run(fake: bool = False, keep: bool = False) -> dict:
                     continue
                 issue = state.issue_report
                 run_ids.append(state.run_id)
+                if state.error:
+                    errors.append(f"{t.file}: run failed on an LLM error: {state.error}")
                 outcomes[t.file] = {
                     "flagged": list(issue.entities_involved) if issue else [],
                     "committed": bool(issue and state.state == PipelineState.DONE),

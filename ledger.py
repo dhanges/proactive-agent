@@ -69,6 +69,7 @@ def init_ledger():
 MIGRATIONS = [
     "ALTER TABLE audit_ledger ADD COLUMN IF NOT EXISTS triggered_by TEXT",
     "ALTER TABLE audit_ledger ADD COLUMN IF NOT EXISTS approved_by TEXT",
+    "ALTER TABLE audit_ledger ADD COLUMN IF NOT EXISTS error_message TEXT",
 ]
 
 
@@ -108,7 +109,7 @@ def write_log(entry: dict):
                 complexity_before, complexity_after, improvement,
                 validation_passed, sandbox_output,
                 tests_run, tests_passed, retry_count,
-                triggered_by, approved_by
+                triggered_by, approved_by, error_message
             ) VALUES (
                 :trigger_type, :trigger_file, :user_prompt,
                 :issue_type, :issue_description, :affected_file,
@@ -117,9 +118,10 @@ def write_log(entry: dict):
                 :complexity_before, :complexity_after, :improvement,
                 :validation_passed, :sandbox_output,
                 :tests_run, :tests_passed, :retry_count,
-                :triggered_by, :approved_by
+                :triggered_by, :approved_by, :error_message
             )
-        """), {"triggered_by": "unknown", "approved_by": None, **entry})
+        """), {"triggered_by": "unknown", "approved_by": None, "error_message": None,
+               **entry})
         conn.commit()
         print(f"  Log entry written for {entry['affected_file']}")
 
