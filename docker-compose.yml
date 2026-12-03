@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: agent123
       POSTGRES_DB: agentdb
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -43,10 +43,15 @@ services:
     container_name: proactive-agent-api
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
       - NEO4J_URI=neo4j://neo4j:7687
       - NEO4J_USER=neo4j
       - NEO4J_PASSWORD=password123
       - POSTGRES_URL=postgresql+psycopg2://agent:agent123@postgres:5432/agentdb
+      - LEDGER_READER_PASSWORD=${LEDGER_READER_PASSWORD:-reader-change-me}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LLM_DAILY_TOKEN_BUDGET=${LLM_DAILY_TOKEN_BUDGET:-0}
     ports:
       - "8000:8000"
     volumes:

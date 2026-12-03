@@ -2,10 +2,20 @@ from sqlalchemy import create_engine, text
 import os
 DATABASE_URL = os.getenv(
     "POSTGRES_URL",
-    "postgresql+psycopg2://agent:agent123@localhost:5432/agentdb"
+    "postgresql+psycopg2://agent:agent123@localhost:5433/agentdb"
 )
 
 engine = create_engine(DATABASE_URL)
+
+# The SQL console connects as a SELECT-only role when its password is set
+# (guardrail G2); otherwise it falls back to the main engine, still inside a
+# READ ONLY transaction.
+READER_ROLE     = "ledger_reader"
+READER_PASSWORD = os.getenv("LEDGER_READER_PASSWORD")
+reader_engine = (
+    create_engine(engine.url.set(username=READER_ROLE, password=READER_PASSWORD))
+    if READER_PASSWORD else engine
+)
 
 def init_ledger():
     with engine.connect() as conn:
@@ -46,7 +56,40 @@ def init_ledger():
             );
         """))
         conn.commit()
-        print("audit_ledger table ready.")
+    migrate()
+    _ensure_reader_role()
+    print("audit_ledger table ready.")
+
+
+# columns added after v1.0 — ADD COLUMN IF NOT EXISTS keeps old databases working
+MIGRATIONS = [
+]
+
+
+def migrate():
+    with engine.connect() as conn:
+        for statement in MIGRATIONS:
+            conn.execute(text(statement))
+        conn.commit()
+
+
+def _ensure_reader_role():
+    if not READER_PASSWORD:
+        return
+    from psycopg2 import sql
+    raw = engine.raw_connection()
+    try:
+        cur = raw.cursor()
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (READER_ROLE,))
+        verb = "ALTER" if cur.fetchone() else "CREATE"
+        cur.execute(sql.SQL(verb + " ROLE {} LOGIN PASSWORD {}").format(
+            sql.Identifier(READER_ROLE), sql.Literal(READER_PASSWORD)))
+        cur.execute(sql.SQL("GRANT SELECT ON audit_ledger TO {}").format(
+            sql.Identifier(READER_ROLE)))
+        raw.commit()
+    finally:
+        raw.close()
+
 
 def write_log(entry: dict):
     with engine.connect() as conn:

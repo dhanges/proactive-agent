@@ -40,3 +40,4 @@ watchdog==6.0.0
 anthropic==1.15.0
 pathspec==1.1.1
 PyYAML==6.0.3
+sqlglot==30.23.0
