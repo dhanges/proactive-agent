@@ -1,11 +1,7 @@
-import re
 import json
-from dotenv import load_dotenv
-from openai import OpenAI
+import difflib
 from db import get_driver
-
-load_dotenv()
-client = OpenAI()
+from llm import complete, strip_fences
 
 
 def get_entity_context(entity_name: str, filepath: str) -> dict:
@@ -160,22 +156,12 @@ def apply_fix_to_file(filepath: str, start_line: int,
     return new_content
 
 
-def generate_diff(original: str, fixed: str,
-                  start_line: int, end_line: int) -> str:
-    """Generate a simple unified diff string for the audit ledger."""
-    original_lines = original.splitlines(keepends=True)
-    fixed_lines    = fixed.splitlines(keepends=True)
-
-    diff_lines = []
-    diff_lines.append(f"@@ -{start_line},{end_line - start_line + 1} @@\n")
-
-    for line in original_lines[start_line - 1:end_line]:
-        diff_lines.append(f"- {line}")
-
-    for line in fixed_lines[start_line - 1:end_line]:
-        diff_lines.append(f"+ {line}")
-
-    return "".join(diff_lines)
+def generate_diff(original: str, fixed: str, filepath: str = "") -> str:
+    """Unified diff of the whole file for the audit ledger."""
+    return "".join(difflib.unified_diff(
+        original.splitlines(keepends=True),
+        fixed.splitlines(keepends=True),
+        fromfile=f"a/{filepath}", tofile=f"b/{filepath}"))
 
 
 def architect_agent(state) -> object:
@@ -223,16 +209,10 @@ def architect_agent(state) -> object:
         issue, primary_context, function_source, full_file, previous_error)
 
 
-    print(f"  [Architect] Sending to GPT-4o...")
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=2000,
-        temperature=0.1,
-        messages=[{"role": "user", "content": prompt}]
-    )
-
-    response_text = response.choices[0].message.content
-    clean = re.sub(r'```json|```', '', response_text).strip()
+    print(f"  [Architect] Requesting fix...")
+    response_text = complete("architect", prompt,
+                             max_tokens=2000, temperature=0.1).text
+    clean = strip_fences(response_text)
 
     try:
         result = json.loads(clean)
@@ -257,8 +237,7 @@ def architect_agent(state) -> object:
         issue.line_end,
         fixed_function
     )
-    diff = generate_diff(original_content, new_content,
-                         issue.line_start, issue.line_end)
+    diff = generate_diff(original_content, new_content, issue.affected_file)
 
     # write to state 
     state.fix             = new_content

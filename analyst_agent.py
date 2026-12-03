@@ -1,10 +1,7 @@
 import json
 import re
 from db import get_driver
-from dotenv import load_dotenv
-load_dotenv()
-from openai import OpenAI
-client = OpenAI()
+from llm import complete, strip_fences
 
 def get_file_context(filepath: str) -> dict:
     driver = get_driver()
@@ -55,7 +52,8 @@ def read_source_code(filepath: str) -> str:
     except Exception as e:
         return f"Could not read file: {e}"
 
-def build_prompt(context: dict, source_code: str, user_prompt: str = None) -> str:
+def build_prompt(context: dict, source_code: str, user_prompt: str = None,
+                 changed_entities: list = None) -> str:
     """Build the analyst prompt with injected context."""
     functions_summary = "\n".join([
     f"  - {f['type']} '{f['name']}' "
@@ -71,6 +69,12 @@ def build_prompt(context: dict, source_code: str, user_prompt: str = None) -> st
         for c in context["calls"]
     ]) or "  - No call relationships found"
 
+    focus = ""
+    if changed_entities and not user_prompt:
+        focus = (f"\nFOCUS: only these functions changed in this save: "
+                 f"{', '.join(changed_entities)}. Report issues in them only; "
+                 f"other functions are context.\n")
+
     user_context = ""
     if user_prompt:
         user_context = f"""
@@ -81,7 +85,7 @@ If no runtime error or logic bug exists, focus exclusively on what the user aske
 
     return f"""You are an expert code analyst. Analyse the code below and identify ONE issue if any exists.
 
-{user_context}
+{user_context}{focus}
 PRIORITY ORDER — apply strictly, stop at the first match:
 1. RUNTIME ERROR  — raises an exception on EVERY execution
                     Evidence: exact line and exact exception type
@@ -135,7 +139,7 @@ RULES:
 
 def parse_response(response_text: str) -> dict:
     
-    clean = re.sub(r'```json|```', '', response_text).strip()
+    clean = strip_fences(response_text)
 
     try:
         data = json.loads(clean)
@@ -196,17 +200,10 @@ def analyst_agent(state) -> object:
 
     # build and send prompt
     print(f"  [Analyst] User prompt: {state.user_prompt}")
-    prompt = build_prompt(context, source_code, state.user_prompt)  
-    prompt = build_prompt(context, source_code)
-
-    
-    response = client.chat.completions.create(
-    model="gpt-4o",
-    max_tokens=1000,
-    temperature=0.2,
-    messages=[{"role": "user", "content": prompt}]
-)
-    response_text = response.choices[0].message.content
+    prompt = build_prompt(context, source_code, state.user_prompt,
+                          state.changed_entities)
+    response_text = complete("analyst", prompt,
+                             max_tokens=1000, temperature=0.2).text
     
     print(f"  [Analyst] Response received.")
     # parse response

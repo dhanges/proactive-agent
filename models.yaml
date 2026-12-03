@@ -1,0 +1,22 @@
+# Model per agent. Override any entry at runtime with
+#   MODEL_<AGENT>=provider:model   e.g. MODEL_ARCHITECT=anthropic:claude-opus-5-5
+# Providers: openai, anthropic
+
+default:
+  provider: openai
+  model: gpt-4o
+
+agents:
+  analyst: {}
+  architect: {}
+  testgen: {}
+  complexity: {}
+  prompt_router: {}
+  # used from Phase C (benchmarking): keep the judge on a different
+  # provider/family from the models under test
+  judge:
+    provider: anthropic
+    model: claude-opus-5-5
+    options:
+      effort: high
+  pr_writer: {}
