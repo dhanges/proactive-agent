@@ -31,7 +31,7 @@ def _queue_key(trigger_file, user_prompt):
     return ("file", path)
 
 
-def _enqueue(trigger_file, user_prompt, changed_entities):
+def _enqueue(trigger_file, user_prompt, changed_entities, triggered_by=None):
     """Add or merge a pending run. Caller holds _queue_lock."""
     key = _queue_key(trigger_file, user_prompt)
     existing = _pipeline_queue.get(key)
@@ -41,9 +41,11 @@ def _enqueue(trigger_file, user_prompt, changed_entities):
             existing["changed"] = None
         else:
             existing["changed"] = sorted(set(existing["changed"]) | set(changed_entities))
+        if triggered_by:
+            existing["triggered_by"] = triggered_by  # the latest trigger owns the run
         return False
     _pipeline_queue[key] = {"file": trigger_file, "prompt": user_prompt,
-                            "changed": changed_entities}
+                            "changed": changed_entities, "triggered_by": triggered_by}
     return True
 
 
@@ -70,7 +72,7 @@ def _add_feed(tag: str, msg: str):
 
 
 def run_pipeline(trigger_file: str, user_prompt: str = None,
-                 changed_entities: list = None):
+                 changed_entities: list = None, triggered_by: str = None):
     """
     Main pipeline coordinator.
     Called by watcher on every file save, or by /api/prompt.
@@ -83,7 +85,7 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
     # Queue guard — if busy, add to (or merge into) the queue and return
     with _queue_lock:
         if _pipeline_running:
-            added = _enqueue(trigger_file, user_prompt, changed_entities)
+            added = _enqueue(trigger_file, user_prompt, changed_entities, triggered_by)
             _add_feed('warn',
                 f'pipeline busy — '
                 f'<strong>{os.path.basename(trigger_file)}</strong> '
@@ -107,7 +109,8 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
             trigger_type=trigger_type,
             trigger_file=trigger_file,
             user_prompt=user_prompt,
-            changed_entities=changed_entities
+            changed_entities=changed_entities,
+            triggered_by=triggered_by,
         )
 
         # Analyst identifies one issue
@@ -141,10 +144,15 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
                 entities  = ', '.join(state.issue_report.entities_involved)
                 cx_before = state.issue_report.complexity_before or 'bug'
                 cx_after  = state.complexity_after or 'fixed'
-                _add_feed('pass',
-                    f'<strong>{entities}</strong> — {cx_before} → {cx_after}')
-
-                print(f"\n[Pipeline] SUCCESS. Fix committed.")
+                if state.proposal_id:
+                    _add_feed('pass',
+                        f'<strong>{entities}</strong> — {cx_before} → {cx_after} — '
+                        f'proposal #{state.proposal_id} pending review')
+                    print(f"\n[Pipeline] SUCCESS. Proposal #{state.proposal_id} pending review.")
+                else:
+                    _add_feed('pass',
+                        f'<strong>{entities}</strong> — {cx_before} → {cx_after}')
+                    print(f"\n[Pipeline] SUCCESS. Fix committed.")
                 print(f"[Pipeline] {state.issue_report.complexity_before}"
                       f" → {state.complexity_after}")
                 return state
@@ -168,7 +176,8 @@ def run_pipeline(trigger_file: str, user_prompt: str = None,
                 f'<strong>{os.path.basename(next_item["file"])}</strong>')
             threading.Thread(
                 target=run_pipeline,
-                args=(next_item["file"], next_item["prompt"], next_item["changed"]),
+                args=(next_item["file"], next_item["prompt"], next_item["changed"],
+                      next_item.get("triggered_by")),
                 daemon=True
             ).start()
 

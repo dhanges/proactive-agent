@@ -53,6 +53,9 @@ class CodeChangeHandler(FileSystemEventHandler):
 
     def __init__(self, repo_root: str):
         self.repo_root = os.path.realpath(repo_root)
+        # watch-triggered runs are attributed to the repo's git user.email
+        import actor
+        self.actor = actor.git_actor(self.repo_root)
 
     def on_modified(self, event):
         if not event.is_directory:
@@ -120,7 +123,7 @@ class CodeChangeHandler(FileSystemEventHandler):
         _feed('info', f'change detected: <strong>{filepath}</strong>')
 
         from orchestrator import run_pipeline
-        run_pipeline(filepath, changed_entities=update["changed"])
+        run_pipeline(filepath, changed_entities=update["changed"], triggered_by=self.actor)
 
 
 def stop_watching():

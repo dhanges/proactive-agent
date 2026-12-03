@@ -59,3 +59,14 @@ class AgentState:
     validation_result: Optional[ValidationResult] = None
     retry_count: int = 0
     state: PipelineState = PipelineState.TRIGGERED
+    # who caused this run: the repo's git user.email for watch triggers, the
+    # X-Actor header for API calls; never empty
+    triggered_by: Optional[str] = "unknown"
+    # content hash of the file the Architect read; approval refuses if the
+    # file on disk no longer matches it
+    base_hash: Optional[str] = None
+    # id in proposed_fixes when the fix was queued for review
+    proposal_id: Optional[int] = None
+
+    def __post_init__(self):
+        self.triggered_by = (self.triggered_by or "").strip() or "unknown"

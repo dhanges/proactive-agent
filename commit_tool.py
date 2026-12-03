@@ -40,21 +40,51 @@ def apply_fix_to_disk(filepath: str, new_content: str):
     print(f"  [Commit] Fix applied to: {filepath}")
 
 
+def auto_apply_enabled() -> bool:
+    """AUTO_APPLY=true restores writing validated fixes straight to disk."""
+    return os.getenv("AUTO_APPLY", "false").strip().lower() in ("1", "true", "yes")
+
+
+def set_graph_flags(filepath: str, entities: list, is_buggy: bool, complexity: str = None):
+    """Set is_buggy (and, if given, complexity) on the entities' graph nodes."""
+    from db import get_driver
+    with get_driver().session() as session:
+        for entity in entities:
+            if complexity is None:
+                session.run("""
+                    MATCH (n) WHERE n.name = $name AND n.file = $file
+                    SET n.is_buggy = $is_buggy
+                """, name=entity, file=filepath, is_buggy=is_buggy)
+            else:
+                session.run("""
+                    MATCH (n) WHERE n.name = $name AND n.file = $file
+                    SET n.is_buggy = $is_buggy, n.complexity = $complexity
+                """, name=entity, file=filepath, is_buggy=is_buggy, complexity=complexity)
+
 
 def commit_tool(state: AgentState):
     """
     Called by orchestrator when validation passes.
-    1. Writes complete audit entry to Postgres
-    2. Applies fix to real file on disk
-    3. Updates Neo4j node flags
+
+    Default: store the fix as a pending proposal in proposed_fixes. Nothing
+    is written to disk; approving it (fixes.approve) writes the file and the
+    ledger row.
+
+    AUTO_APPLY=true: write the fix to disk, record the ledger row (approved_by
+    "auto-apply"), and update the graph, as before the review gate existed.
     """
-    from db import get_driver
-
-    print(f"\n[Commit] Recording and applying fix...")
+    print(f"\n[Commit] Recording validated fix...")
     state.state = PipelineState.COMMITTING
-
     issue  = state.issue_report
     result = state.validation_result
+
+    if not auto_apply_enabled():
+        import fixes
+        state.proposal_id = fixes.create(state)
+        print(f"  [Commit] Proposal #{state.proposal_id} pending review — "
+              f"{issue.affected_file} left unchanged.")
+        state.state = PipelineState.DONE
+        return state
 
     entry = {
         "trigger_type":      state.trigger_type.value,
@@ -75,6 +105,8 @@ def commit_tool(state: AgentState):
         "tests_run":         result.tests_run,
         "tests_passed":      result.tests_passed,
         "retry_count":       state.retry_count,
+        "triggered_by":      state.triggered_by,
+        "approved_by":       "auto-apply",
     }
 
     # apply first: the ledger must only record fixes that actually landed
@@ -83,19 +115,7 @@ def commit_tool(state: AgentState):
     write_log(entry)
     print(f"  [Commit] Audit entry written to Postgres.")
 
-    # update Neo4j — mark entities as fixed
-    driver = get_driver()
-    with driver.session() as session:
-        for entity in issue.entities_involved:
-            session.run("""
-                MATCH (n)
-                WHERE n.name = $name AND n.file = $file
-                SET n.is_buggy = false,
-                    n.complexity = $complexity
-            """, name=entity,
-                 file=issue.affected_file,
-                 complexity=state.complexity_after)
-
+    set_graph_flags(issue.affected_file, issue.entities_involved, False, state.complexity_after)
     print(f"  [Commit] Neo4j nodes updated.")
     print(f"  [Commit] Done. {issue.complexity_before} → {state.complexity_after}")
 
@@ -138,20 +158,12 @@ def log_failure(state: AgentState):
         "tests_passed":      state.validation_result.tests_passed
                              if state.validation_result else 0,
         "retry_count":       state.retry_count,
+        "triggered_by":      state.triggered_by,
+        "approved_by":       None,
     }
 
     write_log(entry)
-    if state.issue_report:
-        from db import get_driver
-        driver = get_driver()
-        with driver.session() as session:
-            for entity in state.issue_report.entities_involved:
-                session.run("""
-                    MATCH (n)
-                    WHERE n.name = $name AND n.file = $file
-                    SET n.is_buggy = false
-                """, name=entity,
-                     file=state.issue_report.affected_file)
-        print(f"  [Commit] Cleared is_buggy flags after failure.")
+    set_graph_flags(issue.affected_file, issue.entities_involved, False)
+    print(f"  [Commit] Cleared is_buggy flags after failure.")
     state.state = PipelineState.FAILED
     print(f"  [Commit] Failed run logged.")

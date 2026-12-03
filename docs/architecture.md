@@ -40,11 +40,15 @@ Configuration comes from environment variables (all listed in `.env.example`) an
 
 ### Audit ledger (Postgres)
 
-Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count) and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only is created for the SQL console.
+Table `audit_ledger`, one row per pipeline outcome: trigger (type, file, user prompt), the issue (type, description, file, lines), the fix (unified diff, entities changed, complexity before and after, improvement summary), validation (passed, sandbox output, tests run and passed, retry count), who caused it (`triggered_by`) and who approved it (`approved_by`: the reviewer, `auto-apply`, or empty for failed runs), and a timestamp. When `LEDGER_READER_PASSWORD` is set, a `ledger_reader` role with `SELECT` only on `audit_ledger` and `proposed_fixes` is created for the SQL console.
+
+### Review queue (Postgres)
+
+Table `proposed_fixes` (`fixes.py`), one row per validated fix: affected file, entity, issue type and description, line range, unified diff, the full new file content and its hash, `base_hash` (the hash of the file the fix was computed from), complexity before and after, test results, retry count, trigger, `triggered_by`, `status` (`pending`, `approved`, `rejected`, `stale`), `decided_by`, `decided_at` and `reason`. Both tables are created on API startup; new ledger columns are added by `ADD COLUMN IF NOT EXISTS` migrations.
 
 ### Pipeline state
 
-`agent_state.AgentState` is an in-memory dataclass passed between agents during one run. It holds the trigger, the changed functions, the issue report, the fix, and the validation result.
+`agent_state.AgentState` is an in-memory dataclass passed between agents during one run. It holds the trigger and `triggered_by`, the changed functions, the issue report, the fix and its `base_hash`, the validation result, and the proposal id once queued.
 
 ## Flows
 
@@ -73,7 +77,8 @@ Started by `cli.py watch <path>` or `POST /api/watch/start`.
 
 - File events are debounced per file (`WATCH_DEBOUNCE_SECONDS`, default 1.5 s), including editors that save by renaming over the file.
 - A deleted file is removed from the graph.
-- The agent's own writes are recognised by content hash (registered by the commit step before writing): the graph is updated, but the pipeline is not triggered again.
+- The agent's own writes, including approved proposals, are recognised by content hash (registered just before writing): the graph is updated, but the pipeline is not triggered again.
+- Runs are attributed to the repository's `git config user.email` (read from `.git/config` when the `git` binary is unavailable), else `unknown`.
 - If no function's `body_hash` changed (comments or formatting only), the graph is updated and analysis is skipped.
 - Otherwise complexity is re-analysed for the changed functions and the pipeline runs with those functions as its focus.
 
@@ -82,7 +87,7 @@ Started by `cli.py watch <path>` or `POST /api/watch/start`.
 1. Per-client limits (`limits.py`): `PROMPTS_PER_MINUTE` (5) and `PROMPTS_PER_DAY` (50), returning `429` with `Retry-After`; prompts longer than `MAX_PROMPT_CHARS` (2000) return `400`.
 2. Returns `409` if the repository has not been scanned; a prompt never starts a scan.
 3. Target files: a `.py` path is used directly. Otherwise a router LLM call extracts function or class names from the prompt, which is passed as delimited data, and the graph is queried for their files (at most `MAX_PROMPT_FILES`, default 3).
-4. The pipeline runs on each target file with the prompt attached.
+4. The pipeline runs on each target file with the prompt attached, attributed to the `X-Actor` request header (default `unknown`).
 
 ## Pipeline (`orchestrator.py`)
 
@@ -97,12 +102,14 @@ One run executes at a time. Further requests are queued: repeated saves of the s
    - Runs pytest on it twice, on the original file (baseline) and on the fixed file, with the single runner `sandbox.run_pytest`: a throwaway container from a small image with pinned pytest (built once on first use), with no network, no capabilities, a 128-process and 256 MB limit, a read-only mount, and a `SANDBOX_TIMEOUT_SECONDS` (default 60 s) timeout after which the container is killed and the run fails. `make sandbox-image` builds the image ahead of time.
    - Refuses repositories over `SANDBOX_MAX_FILES` (default 5000) files or `SANDBOX_MAX_MB` (default 50) MB before copying anything; validation then fails with a message naming the limit.
    - Results are compared by test name. The fix fails if the tests time out, if the test module cannot be collected, if any test that passed on the original does not pass on the fix, or if no tests ran. Tests that already failed on the original are ignored.
-5. **Commit** (`commit_tool.py`), only after validation passes:
-   1. Registers the new content's hash with the watcher, then writes atomically (temp file and `os.replace`, keeping mode and owner). It refuses content that is not valid Python.
-   2. Writes the ledger row.
-   3. Updates the graph: clears `is_buggy` and stores the new complexity.
+5. **Commit** (`commit_tool.py`), only after validation passes. By default the fix becomes a `pending` row in `proposed_fixes` and nothing is written to disk. A reviewer then decides, from the dashboard, the API or `cli.py fixes`:
+   - **Approve** (`fixes.approve`): refuses with `409` and marks the proposal `stale` if the file's hash no longer matches `base_hash`. Otherwise it registers the new content's hash with the watcher, writes atomically (temp file and `os.replace`, keeping mode and owner; content that is not valid Python is refused), writes the ledger row with `approved_by`, marks the proposal approved, and updates the graph (clears `is_buggy`, stores the new complexity).
+   - **Reject** (`fixes.reject`): leaves the file unchanged, records `decided_by` and the optional reason, and clears `is_buggy`.
+   - Only a `pending` proposal can be decided; deciding it again returns `409`.
 
-The architect and validator get up to 3 attempts. If all fail, a failure row is written to the ledger and the `is_buggy` flags are cleared. Validated fixes are written directly to disk; there is no review step. Progress is posted to an in-memory feed (last 500 messages) that the dashboard polls.
+   With `AUTO_APPLY=true` the review step is skipped: the fix is written, ledgered with `approved_by = auto-apply`, and the graph updated immediately.
+
+The architect and validator get up to 3 attempts. If all fail, a failure row is written to the ledger and the `is_buggy` flags are cleared. Progress is posted to an in-memory feed (last 500 messages) that the dashboard polls.
 
 ## LLM layer (`llm.py`, `models.yaml`)
 
@@ -124,6 +131,10 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 | GET | `/api/watch/status` | Whether the watcher is running |
 | POST | `/api/scan` | Scan a repository in the background |
 | POST | `/api/prompt` | Run the pipeline from a user prompt |
+| GET | `/api/fixes` | Proposed fixes, newest first (`status`, `limit`); the full new content is omitted |
+| GET | `/api/fixes/{id}` | One proposal |
+| POST | `/api/fixes/{id}/approve` | Approve: write the fix and the ledger row; `409` if not pending or the file changed (then `stale`) |
+| POST | `/api/fixes/{id}/reject` | Reject with an optional `{"reason": ...}`; `409` if not pending |
 | POST | `/api/sql` | Read-only SQL over the ledger (see below) |
 | GET | `/api/graph/check` | Whether a path has been scanned |
 | GET | `/api/feed` | Live pipeline messages |
@@ -131,6 +142,8 @@ The architect and validator get up to 3 attempts. If all fail, a failure row is 
 | GET | `/api/analysis/dead-code` | Functions with no callers that are not reachable from `main`, `run`, `setup`, `start` or `__init__` |
 | GET | `/api/analysis/zombies` | Packages in `requirements.txt` that are never imported |
 | POST | `/api/report` | Markdown report: dead code, high complexity, flagged functions, unused dependencies, recent fixes |
+
+Endpoints that start or decide work read the `X-Actor` header (default `unknown`): `/api/prompt` records it as `triggered_by`, approve and reject as `decided_by` / `approved_by`.
 
 `/api/sql` (`sql_guard.py`) parses the query with sqlglot and accepts exactly one `SELECT` over allow-listed tables, with no file-reading, sleep or administrative functions. It runs in a `READ ONLY` transaction with a 5 s statement timeout and a 1,000-row cap, as `ledger_reader` when that role is configured.
 

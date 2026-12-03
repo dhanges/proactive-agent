@@ -238,6 +238,10 @@ def architect_agent(state) -> object:
 
     # generate diff for audit ledger
     original_content = read_full_file(issue.affected_file)
+    # what the fix was computed from; approval refuses if the file has moved on
+    # (bytes, like the check at approval; text mode would rewrite CRLF)
+    from hashing import file_hash
+    state.base_hash = file_hash(issue.affected_file)
     new_content      = apply_fix_to_file(
         issue.affected_file,
         issue.line_start,

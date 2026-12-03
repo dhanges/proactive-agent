@@ -2,9 +2,12 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
+from fastapi.encoders import jsonable_encoder
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from typing import Optional
+
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
@@ -45,6 +48,9 @@ class SQLRequest(BaseModel):
 class PromptRequest(BaseModel):
     path: str
     prompt: str
+
+class RejectRequest(BaseModel):
+    reason: Optional[str] = None
 
 import threading
 _scans_running = set()
@@ -190,6 +196,8 @@ def get_log(limit: int = 20, entity: str = None):
                 "tests_run": row.tests_run,
                 "retry_count": row.retry_count,
                 "entities": entities,
+                "triggered_by": getattr(row, "triggered_by", None),
+                "approved_by": getattr(row, "approved_by", None),
             })
         return {"status": "ok", "data": data}
     except Exception as e:
@@ -291,6 +299,9 @@ def run_prompt(req: PromptRequest, request: Request,
             "status": "error",
             "message": "repository not scanned yet — run a scan first"})
 
+    from actor import from_header
+    triggered_by = from_header(request.headers)
+
     def run():
         import traceback
         try:
@@ -308,7 +319,7 @@ def run_prompt(req: PromptRequest, request: Request,
             for filepath in files:
                 add_feed_message('info',
                     f'analysing <strong>{os.path.basename(filepath)}</strong>')
-                run_pipeline(filepath, user_prompt=req.prompt)
+                run_pipeline(filepath, user_prompt=req.prompt, triggered_by=triggered_by)
 
         except Exception as e:
             print(f"[Prompt] ERROR: {e}")
@@ -317,6 +328,68 @@ def run_prompt(req: PromptRequest, request: Request,
 
     background_tasks.add_task(run)
     return {"status": "started", "prompt": req.prompt}
+
+
+# ── Review gate ──────────────────────────────────────────────────────────
+
+def _public(proposal: dict) -> dict:
+    """A proposal without the full new file content (the diff is enough to review)."""
+    return {k: v for k, v in proposal.items() if k != "new_content"}
+
+
+@app.get("/api/fixes")
+def list_fixes(status: Optional[str] = None, limit: int = 100):
+    """Proposed fixes, newest first; ?status=pending for the review queue."""
+    import fixes
+    if status and status not in fixes.STATUSES:
+        return JSONResponse(status_code=400, content={
+            "status": "error", "message": f"status must be one of {', '.join(fixes.STATUSES)}"})
+    return {"status": "ok", "data": [_public(p) for p in fixes.list_proposals(status, limit)]}
+
+
+@app.get("/api/fixes/{proposal_id}")
+def get_fix(proposal_id: int):
+    import fixes
+    p = fixes.get(proposal_id)
+    if p is None:
+        return JSONResponse(status_code=404, content={"status": "error",
+                                                      "message": f"no proposal {proposal_id}"})
+    return {"status": "ok", "data": _public(p)}
+
+
+def _decision(proposal_id: int, decide):
+    import fixes
+    try:
+        proposal = decide()
+    except fixes.ProposalNotFound as e:
+        return JSONResponse(status_code=404, content={"status": "error", "message": str(e)})
+    except fixes.ProposalConflict as e:
+        current = fixes.get(proposal_id)
+        return JSONResponse(status_code=409, content=jsonable_encoder({
+            "status": "error", "message": str(e),
+            "proposal": _public(current) if current else None}))
+    add_feed_message('pass' if proposal["status"] == "approved" else 'info',
+                     f'proposal #{proposal_id} {proposal["status"]} by '
+                     f'<strong>{proposal["decided_by"]}</strong>')
+    return {"status": "ok", "proposal": _public(proposal)}
+
+
+@app.post("/api/fixes/{proposal_id}/approve")
+def approve_fix(proposal_id: int, request: Request):
+    """Write the fix to disk and the ledger. 409 if not pending or the file changed."""
+    import fixes
+    from actor import from_header
+    who = from_header(request.headers)
+    return _decision(proposal_id, lambda: fixes.approve(proposal_id, actor=who))
+
+
+@app.post("/api/fixes/{proposal_id}/reject")
+def reject_fix(proposal_id: int, request: Request, req: Optional[RejectRequest] = None):
+    import fixes
+    from actor import from_header
+    who = from_header(request.headers)
+    reason = req.reason if req else None
+    return _decision(proposal_id, lambda: fixes.reject(proposal_id, actor=who, reason=reason))
 
 
 @app.post("/api/sql")

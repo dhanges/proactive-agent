@@ -57,12 +57,16 @@ def init_ledger():
         """))
         conn.commit()
     migrate()
+    import fixes
+    fixes.init_store()
     _ensure_reader_role()
     print("audit_ledger table ready.")
 
 
 # columns added after v1.0 — ADD COLUMN IF NOT EXISTS keeps old databases working
 MIGRATIONS = [
+    "ALTER TABLE audit_ledger ADD COLUMN IF NOT EXISTS triggered_by TEXT",
+    "ALTER TABLE audit_ledger ADD COLUMN IF NOT EXISTS approved_by TEXT",
 ]
 
 
@@ -84,7 +88,7 @@ def _ensure_reader_role():
         verb = "ALTER" if cur.fetchone() else "CREATE"
         cur.execute(sql.SQL(verb + " ROLE {} LOGIN PASSWORD {}").format(
             sql.Identifier(READER_ROLE), sql.Literal(READER_PASSWORD)))
-        cur.execute(sql.SQL("GRANT SELECT ON audit_ledger TO {}").format(
+        cur.execute(sql.SQL("GRANT SELECT ON audit_ledger, proposed_fixes TO {}").format(
             sql.Identifier(READER_ROLE)))
         raw.commit()
     finally:
@@ -101,7 +105,8 @@ def write_log(entry: dict):
                 diff, entities_changed,
                 complexity_before, complexity_after, improvement,
                 validation_passed, sandbox_output,
-                tests_run, tests_passed, retry_count
+                tests_run, tests_passed, retry_count,
+                triggered_by, approved_by
             ) VALUES (
                 :trigger_type, :trigger_file, :user_prompt,
                 :issue_type, :issue_description, :affected_file,
@@ -109,9 +114,10 @@ def write_log(entry: dict):
                 :diff, :entities_changed,
                 :complexity_before, :complexity_after, :improvement,
                 :validation_passed, :sandbox_output,
-                :tests_run, :tests_passed, :retry_count
+                :tests_run, :tests_passed, :retry_count,
+                :triggered_by, :approved_by
             )
-        """), entry)
+        """), {"triggered_by": "unknown", "approved_by": None, **entry})
         conn.commit()
         print(f"  Log entry written for {entry['affected_file']}")
 
@@ -121,7 +127,8 @@ def query_log(limit=10):
             SELECT id, timestamp, trigger_type, affected_file,
                    issue_type, complexity_before, complexity_after,
                    validation_passed, retry_count,
-                   tests_run, tests_passed, entities_changed
+                   tests_run, tests_passed, entities_changed,
+                   triggered_by, approved_by
             FROM audit_ledger
             ORDER BY timestamp DESC
             LIMIT :limit
@@ -135,7 +142,8 @@ def query_by_entity(entity_name: str):
             SELECT id, timestamp, affected_file, issue_description,
                    issue_type, complexity_before, complexity_after,
                    validation_passed, retry_count,
-                   tests_run, tests_passed, entities_changed
+                   tests_run, tests_passed, entities_changed,
+                   triggered_by, approved_by
             FROM audit_ledger
             WHERE entities_changed @> :entity
             ORDER BY timestamp DESC

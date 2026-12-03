@@ -56,7 +56,8 @@ def _process_with(monkeypatch, tmp_path, changed, own_write):
     monkeypatch.setattr(complexity_analyzer, "update_complexity_in_graph",
                         lambda fp, only=None: calls.append(("complexity", only)))
     monkeypatch.setattr(orchestrator, "run_pipeline",
-                        lambda fp, changed_entities=None: calls.append(("pipeline", changed_entities)))
+                        lambda fp, changed_entities=None, triggered_by=None:
+                        calls.append(("pipeline", changed_entities)))
     handler = watcher.CodeChangeHandler(str(tmp_path))
     handler._process(os.path.realpath(str(path)))
     return calls

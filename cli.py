@@ -25,8 +25,10 @@ def cmd_scan(args):
         return
     crawl(args.path, full=args.full)
 
+    from actor import git_actor
+    who = git_actor(args.path)
     for filepath in find_source_files(args.path):
-        run_pipeline(filepath)
+        run_pipeline(filepath, triggered_by=who)
 
 
 def cmd_log(args):
@@ -54,6 +56,9 @@ def cmd_log(args):
         print(f"       {row.issue_type} | {complexity} | "
               f"tests: {row.tests_passed}/{row.tests_run} | "
               f"retries: {row.retry_count}")
+        if getattr(row, "triggered_by", None):
+            print(f"       triggered by: {row.triggered_by}"
+                  + (f" | approved by: {row.approved_by}" if row.approved_by else ""))
         if hasattr(row, 'entities_changed') and row.entities_changed:
             import json
             try:
@@ -64,6 +69,38 @@ def cmd_log(args):
             except Exception:
                 pass
         print("─" * 80)
+
+
+def cmd_fixes(args):
+    """Review queue: list proposals, approve or reject one."""
+    import fixes
+    from actor import git_actor
+    who = args.actor if getattr(args, "actor", None) else git_actor(".")
+
+    if args.fixes_command == "list":
+        rows = fixes.list_proposals(status=args.status, limit=args.limit)
+        if not rows:
+            print("No proposals" + (f" with status {args.status}." if args.status else "."))
+            return
+        for p in rows:
+            created = p["created_at"].strftime("%Y-%m-%d %H:%M") if p["created_at"] else ""
+            print(f"#{p['id']:<4} {p['status']:<8} {created}  {p['affected_file']}  "
+                  f"[{p['entity']}] {p['issue_type']} "
+                  f"{p['complexity_before'] or ''}→{p['complexity_after'] or ''}  "
+                  f"tests {p['tests_passed']}/{p['tests_run']}  by {p['triggered_by']}"
+                  + (f"  decided by {p['decided_by']}" if p["decided_by"] else ""))
+        return
+
+    try:
+        if args.fixes_command == "approve":
+            p = fixes.approve(args.id, actor=who)
+            print(f"Approved #{p['id']}: wrote {p['affected_file']} (by {who}).")
+        else:
+            p = fixes.reject(args.id, actor=who, reason=args.reason)
+            print(f"Rejected #{p['id']} (by {who})" + (f": {args.reason}" if args.reason else "."))
+    except (fixes.ProposalNotFound, fixes.ProposalConflict) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_status(args):
@@ -124,6 +161,21 @@ def main():
     # status command
     subparsers.add_parser("status", help="Show Structure DB status")
 
+    # fixes command: the review queue
+    fixes_parser = subparsers.add_parser("fixes", help="Review proposed fixes")
+    fixes_sub = fixes_parser.add_subparsers(dest="fixes_command", required=True)
+    list_parser = fixes_sub.add_parser("list", help="List proposals")
+    list_parser.add_argument("--status", choices=["pending", "approved", "rejected", "stale"],
+                             default=None)
+    list_parser.add_argument("--limit", type=int, default=50)
+    for name in ("approve", "reject"):
+        p = fixes_sub.add_parser(name, help=f"{name.capitalize()} a proposal")
+        p.add_argument("id", type=int)
+        p.add_argument("--actor", default=None,
+                       help="Recorded as decided_by (default: git user.email)")
+        if name == "reject":
+            p.add_argument("--reason", default=None)
+
     args = parser.parse_args()
 
     if args.command == "watch":
@@ -134,6 +186,8 @@ def main():
         cmd_log(args)
     elif args.command == "status":
         cmd_status(args)
+    elif args.command == "fixes":
+        cmd_fixes(args)
     else:
         parser.print_help()
 

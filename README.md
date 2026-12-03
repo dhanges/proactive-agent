@@ -1,5 +1,5 @@
 # proactive-agent
-A multi-agent, autonomous coding agent that monitors your repository, identifies bugs, performance bottlenecks, dead code, and zombie dependencies. It generates fixes, validates them against generated tests in an isolated sandbox, and commits changes — without a single user prompt.
+A multi-agent, autonomous coding agent that monitors your repository, identifies bugs, performance bottlenecks, dead code, and zombie dependencies. It generates fixes, validates them against generated tests in an isolated sandbox, and queues them for one-click review (or applies them directly with `AUTO_APPLY=true`) — without a single user prompt.
 
 It is triggered by any file save. Its every action is permanently logged with full oversight through the audit dashboard.
 ## Demo
@@ -37,6 +37,7 @@ Neo4j, Postgres, and the API launch together.
 1. Enter your repo path in the Watcher panel (e.g. /app/sample_repo)
 2. Click Start Watch. It will scan the repository first, then begin watching.
 3. Edit any .py file and save; this will trigger the pipeline. You can observe it fire in real time.
+4. Review the validated fix in the Pending Fixes panel and approve or reject it. Nothing is written to your files until you approve.
 ## How It Works
  
 ### The Pipeline
@@ -49,7 +50,7 @@ Neo4j, Postgres, and the API launch together.
 | 5 | **Architect Agent** | Generates a complete code fix using graph context |
 | 6 | **Test Generator** | Generates test cases (first attempt only) |
 | 7 | **Validator Agent** | Rejects fixes that don't parse, then two-pass validation: a baseline run on the original file, then the fixed file passes only if no previously-passing test stops passing |
-| 8 | **Commit Tool** | Applies fix to disk, writes to audit ledger |
+| 8 | **Commit Tool** | Queues the validated fix as a pending proposal; approving it writes the file and the audit ledger row |
 
 > On validation failure, the Architect retries up to 3 times with the previous error as context.
 
@@ -82,10 +83,10 @@ Takes the Analyst’s IssueReport and queries Neo4j for full dependency context 
 Given the file and source code, it generates 2-3 test cases (normal input and edge cases) per function and saves them to a 'generated_tests/test_<filename>.py` in the repository. Tests are generated once before the first validation attempt and reused across retries.
 
 **Validation Agent**
-Copies the whole repository (minus ignored paths and `.env*` files) with the fixed file and generated tests into a throwaway Docker container, runs pytest, captures the output, and returns pass/fail with full test results. The container has no network, no capabilities, process and memory limits, a read-only mount and a 60 s timeout, and is destroyed after each run. The real codebase is never touched until validation passes.
+Copies the whole repository (minus ignored paths and `.env*` files) with the fixed file and generated tests into a throwaway Docker container, runs pytest, captures the output, and returns pass/fail with full test results. The container has no network, no capabilities, process and memory limits, a read-only mount and a 60 s timeout, and is destroyed after each run. The real codebase is never touched until validation passes and a reviewer approves the fix.
 
 **Commit Tool**
-Writes the validated fix to disk, records a complete audit entry in PostgreSQL (diff, complexity change, test results, retry count), and updates Neo4j node flags.
+Stores the validated fix as a `pending` proposal in PostgreSQL (`proposed_fixes`) without touching the file. Approving it re-checks that the file hasn't changed since (otherwise it is refused and marked `stale`), writes the fix atomically, records a complete audit entry (diff, complexity change, test results, retry count, who triggered and who approved it), and updates Neo4j node flags. Rejecting it records who and why. `AUTO_APPLY=true` skips the review and writes immediately.
 
 ### The Structure DB Schema
 
@@ -126,6 +127,8 @@ The web dashboard at `http://localhost:8000` has these panels:
 
 **Report** — Generate a full analysis report for any repository. Shows dead code, zombie dependencies, high-complexity functions, known bugs, and autonomous fixes applied. Downloadable as markdown with safe deletion steps per finding.
  
+**Pending Fixes** — Validated fixes waiting for review, each with its diff, test results and who triggered it. Approve or Reject (with an optional reason); your name is sent as `X-Actor` and recorded as the decider.
+
 **DB Status** — Live Neo4j node counts by type, buggy node count, and high-complexity node count.
 
 ## Tech Stack
@@ -150,7 +153,7 @@ The web dashboard at `http://localhost:8000` has these panels:
 Each save re-parses only the saved file and patches its part of the graph in one transaction: stale nodes are deleted, the file's outgoing edges are rebuilt, and callers in other files are re-linked to newly added functions. Every function carries a semantic `body_hash` (its AST without comments, docstring or formatting), so comment- or formatting-only saves update line numbers but skip the LLM steps. `scan` is incremental too; use `scan --full` to rebuild from scratch.
 
 **Save-loop protection**
-Before the agent writes a fix it registers the hash of the content it is about to write. The watcher drops the event whose file hash matches (the graph is still updated), while any user edit, even seconds later, triggers normally. Repeated saves of a queued file collapse into one run, and the changed functions from each save are merged. Paths in `generated_tests/`, `.git/`, virtualenvs, build/cache folders, editor temp files, `.gitignore` and `.proactiveignore` are never watched.
+Before the agent writes a fix (on approval, or immediately with `AUTO_APPLY=true`) it registers the hash of the content it is about to write. The watcher drops the event whose file hash matches (the graph is still updated), while any user edit, even seconds later, triggers normally. Repeated saves of a queued file collapse into one run, and the changed functions from each save are merged. Paths in `generated_tests/`, `.git/`, virtualenvs, build/cache folders, editor temp files, `.gitignore` and `.proactiveignore` are never watched.
 
 ## Known Limitations
 **Calls are matched by bare name**
@@ -204,7 +207,9 @@ proactive-agent/
 ├── architect_agent.py       # LLM patch generation with graph context
 ├── validation_agent.py      # Docker sandbox test runner
 ├── test_generator.py        # automatic pytest generation per file
-├── commit_tool.py           # atomic commits + audit logging
+├── commit_tool.py           # proposal or atomic write + audit logging
+├── fixes.py                 # review queue: proposed_fixes, approve / reject / stale
+├── actor.py                 # who triggered or decided (git user.email, X-Actor)
 ├── complexity_analyzer.py   # two-layer Big-O analysis
 ├── watcher.py               # debounced file watcher
 ├── crawler.py               # repo scanner (parse + graph + complexity + tests)
@@ -247,6 +252,11 @@ python cli.py log --entity find_duplicates
  
 # view structure DB status
 python cli.py status
+
+# review queue
+python cli.py fixes list [--status pending]
+python cli.py fixes approve <id> [--actor you@example.com]
+python cli.py fixes reject <id> [--reason "..."] [--actor you@example.com]
 ```
 ---
  
@@ -264,6 +274,8 @@ SELECT timestamp,         -- when the commit happened
        tests_run,         -- total tests executed
        tests_passed,      -- tests that passed
        retry_count,       -- architect retries needed
+       triggered_by,      -- git user.email (watch) or X-Actor header (API)
+       approved_by,       -- reviewer, auto-apply, or NULL for failed runs
        improvement,       -- human-readable summary
        sandbox_output     -- full pytest output
 FROM audit_ledger
@@ -283,6 +295,7 @@ For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that retu
 | Prompt size / fan-out | 2,000 characters (`MAX_PROMPT_CHARS`), at most 3 target files (`MAX_PROMPT_FILES`) |
 | Unscanned repo on `/api/prompt` | `409` — run a scan first (prompts never start a crawl) |
 | Concurrent scans | one per repo |
+| Writing fixes | only after approval (`AUTO_APPLY=false`); approval refused with `409` if the file changed since the proposal |
 | `/api/sql` | one parsed `SELECT` over allow-listed ledger tables; no file/sleep/admin functions; `READ ONLY` transaction, 5 s timeout, 1,000 rows; runs as the `ledger_reader` role when `LEDGER_READER_PASSWORD` is set |
 
 ## API Endpoints
@@ -304,3 +317,7 @@ For tests and CI, `MODEL_<AGENT>=fake:canned` uses an offline provider that retu
 | GET | `/api/analysis/zombies` | Declared deps never imported |
 | POST | `/api/report` | Full markdown analysis report |
 | GET | `/api/queue/status` | Current pipeline queue state |
+| GET | `/api/fixes` | Proposed fixes (`?status=pending`) |
+| GET | `/api/fixes/{id}` | One proposal |
+| POST | `/api/fixes/{id}/approve` | Write the fix and ledger row (`X-Actor` = approver); `409` if stale or not pending |
+| POST | `/api/fixes/{id}/reject` | Reject with optional reason (`X-Actor` = decider) |
