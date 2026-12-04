@@ -192,7 +192,7 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 
 ## Tests and CI
 
-- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, `scan --graph-only`, the review gate, stage timings, call resolution (imports, re-exports, `self` and `super()`, ambiguity), the zombie check's import source, and the bench (manifest, held-out tests against the originals and the fake fixes, scoring). They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
+- `tests/` holds offline unit tests: semantic hashing, ignore rules, LLM configuration, parser hashes, queue merging, save-loop protection, rate limits, API guards, the SQL guard, validator and commit safety, `scan --graph-only`, the review gate, stage timings, call resolution (imports, re-exports, `self` and `super()`, ambiguity), the zombie check's import source, and the bench (manifest, held-out tests against the originals and the fake fixes, scoring, results files and the multi-run summary), and the graph-stats report shape. They need no network, API keys, databases or Docker daemon, and the real LLM adapters are blocked during tests.
 - Tests marked `integration` need Neo4j, Postgres or the Docker socket. They are excluded from `make check` and CI and run with `make test-integration`.
 - `make check` runs ruff and pytest; `make docker-test` builds the image and runs the tests inside it with networking disabled.
 - GitHub Actions (`.github/workflows/ci.yml`) runs `make check`, then builds the image, runs the tests inside it offline, starts it against a Postgres service, and polls `/health`.
@@ -201,7 +201,7 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 
 ## Bench (`bench.py`, `bench/`)
 
-`bench/repo/` holds 5 planted issues (3 bugs, 2 O(n²) loops) and 2 decoys (correct, optimal functions that look suspicious), one function per file. `bench/heldout/` holds tests the agent never sees. `bench/manifest.yaml` lists each target's kind, its held-out tests and, for complexity issues, a fixed timing input. `cli.py bench [--fake] [--keep]`:
+`bench/repo/` holds 5 planted issues (3 bugs, 2 O(n²) loops) and 2 decoys (correct, optimal functions that look suspicious), one function per file. `bench/heldout/` holds tests the agent never sees. `bench/manifest.yaml` lists each target's kind, its held-out tests and, for complexity issues, a fixed timing input. `cli.py bench [--fake] [--keep] [--runs N]`:
 
 1. copies the repo to a temp directory and times each complexity target in the sandbox (`bench/timing_probe.py`, best of 3)
 2. syncs the copy into the graph and runs the pipeline on every file with `AUTO_APPLY=true`
@@ -211,6 +211,10 @@ Endpoints that start or decide work read the `X-Actor` header (default `unknown`
 
 With `--fake`, the analyst, architect, testgen and complexity agents use the routed fixtures in `bench/fixtures/`, and the exit code is non-zero unless all 5 issues are detected and fixed with no false positives. A real-model run exits non-zero only if the bench itself errors.
 
+Real-model runs write each report to `bench/results/run_<timestamp>.json` (`bench.write_run`: the full `score` output, including per-target outcomes and before/after times for every complexity target, plus the models and git commit). `--runs N` repeats the bench N times and, for N > 1, writes `bench/results/summary.json` (`bench.summarize`): detected and fixed out of N × planted, decoys flagged and broken out of N × decoys, speedup per complexity function (min, median, max over the runs that fixed it) and tokens per run. Fake runs write no results.
+
+`scripts/graph_stats.py` measures the graph on FastAPI: it clones commit `0f7b6fd` into `/tmp`, runs `cli.py scan --graph-only --full`, counts nodes by label and edges by type with Cypher for the whole clone and for `fastapi/` alone (an edge counts when both ends are in the scope), and writes `bench/results/graph_stats.json`.
+
 ## Known limitations
 
 - **Calls on objects of unknown type are only linked when the method name is unique in the repository.** There is no type inference, so `obj.save()` gets no edge when several classes define `save`, and a unique name can still be linked wrongly (`websocket.close()` to the only repository `close`). Constructor calls create no edge.
@@ -218,5 +222,5 @@ With `--fake`, the analyst, architect, testgen and complexity agents use the rou
 - **Python only.** Only `.py` files are parsed.
 - **The sandbox ignores the target repo's own pytest config and conftest.py.** Tests that depend on the repo's fixtures or pytest plugins won't run there.
 - **The API container runs as root with the host Docker socket mounted.** This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
-- **Tests and fixes come from models of the same provider.** `testgen` (GPT-4.1) and `architect` (GPT-4o) are different OpenAI models, not independent ones, so a shared blind spot can produce a wrong fix and a generated test that accepts it. The baseline run filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), 4 of 5 planted issues were fixed by that measure; all three attempts at the fifth (`find_duplicates`) changed the output order and were rejected by the generated tests.
-- **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), the Analyst found all 5 planted issues and flagged 1 of 2 decoys (`char_histogram`, linear but nested, reported as O(n²)); the unnecessary rewrite still passed its held-out tests.
+- **Tests and fixes come from models of the same provider.** `testgen` (GPT-4.1) and `architect` (GPT-4o) are different OpenAI models, not independent ones, so a shared blind spot can produce a wrong fix and a generated test that accepts it. The baseline run filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees. Over three bench runs (GPT-4o analyst and Architect, GPT-4.1 test generator; `bench/results/summary.json`), 12 of 15 planted issues were fixed by that measure; the misses are `find_duplicates` in every run, where all three attempts broke a generated test that passed on the original and nothing was applied.
+- **The Analyst can flag non-issues.** Prompt constraints reduce false positives but do not eliminate them. Over three bench runs, the Analyst found 15/15 planted issues and flagged 3 of 6 decoy checks (`char_histogram`, linear but nested, in every run); none of the rewrites broke a decoy's held-out tests (0/6).

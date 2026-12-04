@@ -26,6 +26,7 @@ REPO_DIR = os.path.join(BENCH_DIR, "repo")
 HELDOUT_DIR = os.path.join(BENCH_DIR, "heldout")
 MANIFEST = os.path.join(BENCH_DIR, "manifest.yaml")
 PROBE = os.path.join(BENCH_DIR, "timing_probe.py")
+RESULTS_DIR = os.path.join(BENCH_DIR, "results")
 
 # bench --fake: MODEL_<AGENT>=fake:fixtures with FAKE_LLM_DIR=bench/ reads bench/fixtures/
 FAKE_LLM_DIR = BENCH_DIR
@@ -86,6 +87,22 @@ def score(targets, outcomes, heldout, speed, stages=None, errors=None, tokens=No
         if t.kind == "complexity" and s.get("before_s") and s.get("after_s"):
             timed[t.function] = {**s, "speedup": s["before_s"] / s["after_s"]}
 
+    # every complexity target's times, including the ones that weren't fixed
+    timings_by_fn = {}
+    for t in (t for t in planted if t.kind == "complexity"):
+        s = speed.get(t.file) or {}
+        timings_by_fn[t.function] = {
+            "before_s": s.get("before_s"),
+            "after_s": s.get("after_s") if t.function in timed else None,
+            "speedup": timed[t.function]["speedup"] if t.function in timed else None,
+            "fixed": t in fixed,
+        }
+
+    rows = [{"function": t.function, "file": t.file, "kind": t.kind, "flagged": flagged(t),
+             "committed": bool(outcomes.get(t.file, {}).get("committed")),
+             "heldout_passed": heldout.get(t.file)}
+            for t in targets]
+
     return {
         "planted": len(planted),
         "bugs": sum(t.kind == "bug" for t in planted),
@@ -96,9 +113,12 @@ def score(targets, outcomes, heldout, speed, stages=None, errors=None, tokens=No
         "false_positives": false_positives,
         "decoys": len(decoys),
         "decoys_flagged": sum(flagged(t) for t in decoys),
+        "decoys_flagged_names": [t.function for t in decoys if flagged(t)],
         "decoys_broken": [t.function for t in decoys if heldout.get(t.file) is False],
         "speedups": {fn: v["speedup"] for fn, v in timed.items()},
         "timed": timed,
+        "timings": timings_by_fn,
+        "targets": rows,
         "stages": stages or {},
         "tokens": tokens or {},
         "errors": list(errors or []),
@@ -168,6 +188,116 @@ def exit_code(r: dict, fake: bool) -> int:
     if fake and not fake_run_ok(r):
         return 1
     return 0
+
+
+# ── results files and the multi-run summary (pure, unit-tested) ──────────
+
+def write_run(report: dict, results_dir: str, meta: dict) -> str:
+    """Save one run's full report and metadata as run_<UTC timestamp>.json."""
+    from datetime import datetime, timezone
+    os.makedirs(results_dir, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    path = os.path.join(results_dir, f"run_{stamp}.json")
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(results_dir, f"run_{stamp}_{n}.json")
+    with open(path, "w") as f:
+        json.dump({"meta": {"timestamp": now.isoformat(), **meta}, "report": report},
+                  f, indent=2, sort_keys=True)
+        f.write("\n")
+    return path
+
+
+def _spread(values) -> dict:
+    import statistics
+    values = sorted(values)
+    if not values:
+        return {"n": 0, "min": None, "median": None, "max": None, "values": []}
+    return {"n": len(values), "min": values[0], "median": statistics.median(values),
+            "max": values[-1], "values": values}
+
+
+def summarize(runs: list) -> dict:
+    """
+    Aggregate run files ({"file", "meta", "report"}) into totals over all runs:
+    detected/fixed out of runs x planted, decoys flagged/broken out of
+    runs x decoys, speedup per complexity function over the runs that fixed
+    it, and tokens per run.
+    """
+    def count(key, kinds):
+        per_fn, total, of = {}, 0, 0
+        for run in runs:
+            r = run["report"]
+            rows = [row for row in r["targets"] if row["kind"] in kinds]
+            of += len(rows)
+            hits = set(r[key]) if key != "decoys_flagged" else set(r["decoys_flagged_names"])
+            for row in rows:
+                hit = row["function"] in hits
+                per_fn[row["function"]] = per_fn.get(row["function"], 0) + hit
+                total += hit
+        return {"count": total, "of": of, "per_function": per_fn}
+
+    complexity_fns = []
+    for run in runs:
+        for fn in run["report"]["timings"]:
+            if fn not in complexity_fns:
+                complexity_fns.append(fn)
+    speedup = {fn: _spread([run["report"]["timings"][fn]["speedup"] for run in runs
+                            if run["report"]["timings"].get(fn, {}).get("speedup")])
+               for fn in complexity_fns}
+
+    return {
+        "runs": len(runs),
+        "files": [run["file"] for run in runs],
+        "detected": count("detected", PLANTED),
+        "fixed": count("fixed", PLANTED),
+        "decoys_flagged": count("decoys_flagged", ("decoy",)),
+        "decoys_broken": count("decoys_broken", ("decoy",)),
+        "false_positives": [{"file": run["file"], "flagged": run["report"]["false_positives"]}
+                            for run in runs],
+        "speedup": speedup,
+        "tokens_per_run": [{"file": run["file"],
+                            "total": (run["report"].get("tokens") or {}).get("total"),
+                            "by_model": (run["report"].get("tokens") or {}).get("by_model", {})}
+                           for run in runs],
+        "errors": [{"file": run["file"], "errors": run["report"]["errors"]}
+                   for run in runs if run["report"]["errors"]],
+    }
+
+
+def format_summary(s: dict) -> str:
+    def frac(c):
+        return f"{c['count']}/{c['of']}"
+
+    def num(v):
+        return "-" if v is None else f"{v:.1f}x"
+
+    lines = ["", "=" * 60, f"Bench summary over {s['runs']} runs", "=" * 60,
+             f"Detected:        {frac(s['detected'])}",
+             f"Fixed:           {frac(s['fixed'])}  (held-out tests pass)",
+             f"Decoys flagged:  {frac(s['decoys_flagged'])}",
+             f"Decoys broken:   {frac(s['decoys_broken'])}",
+             "",
+             f"  {'function':<20} {'detected':>9} {'fixed':>6}"]
+    for fn, n in s["detected"]["per_function"].items():
+        lines.append(f"  {fn:<20} {n:>5}/{s['runs']:<3} {s['fixed']['per_function'][fn]:>2}/{s['runs']}")
+    for fn, n in s["decoys_flagged"]["per_function"].items():
+        lines.append(f"  {fn:<20} flagged {n}/{s['runs']}, broken "
+                     f"{s['decoys_broken']['per_function'][fn]}/{s['runs']}  (decoy)")
+    lines += ["", "Speedup per complexity function (runs where it was fixed):",
+              f"  {'function':<20} {'n':>3} {'min':>9} {'median':>9} {'max':>9}"]
+    for fn, sp in s["speedup"].items():
+        lines.append(f"  {fn:<20} {sp['n']:>3} {num(sp['min']):>9} {num(sp['median']):>9} "
+                     f"{num(sp['max']):>9}")
+    lines += ["", "Tokens per run:"]
+    for t in s["tokens_per_run"]:
+        lines.append(f"  {t['file']:<36} {t['total']}")
+    if s["errors"]:
+        lines += ["", "Runs with errors:"]
+        lines += [f"  {e['file']}: {'; '.join(e['errors'])}" for e in s["errors"]]
+    return "\n".join(lines)
 
 
 # ── running it (needs Neo4j, Postgres, Docker) ───────────────────────────
@@ -287,7 +417,53 @@ def run(fake: bool = False, keep: bool = False) -> dict:
     return score(targets, outcomes, heldout, speed, stages=stages, errors=errors, tokens=tokens)
 
 
-def main(fake: bool = False, keep: bool = False) -> int:
-    report = run(fake=fake, keep=keep)
-    print(format_report(report))
-    return exit_code(report, fake)
+def run_meta(fake: bool) -> dict:
+    """Which code and models produced a run."""
+    import subprocess
+    import llm
+    try:
+        commit = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)),
+                                 "rev-parse", "HEAD"], capture_output=True, text=True,
+                                timeout=10).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+    models = {}
+    for agent in FAKE_AGENTS:
+        cfg = (fake_models().get(f"MODEL_{agent.upper()}", "").split(":", 1)
+               if fake else None)
+        models[agent] = (f"fake/{cfg[1]}" if cfg else
+                         "{provider}/{model}".format(**llm.model_for(agent)))
+    return {"fake": fake, "commit": commit, "models": models}
+
+
+def main(fake: bool = False, keep: bool = False, runs: int = 1,
+         results_dir: str = None) -> int:
+    """
+    Run the bench `runs` times. Real-model runs save each report to
+    bench/results/run_<timestamp>.json, and with runs > 1 also summary.json
+    over those runs. Fake runs (the CI smoke test) write nothing unless
+    results_dir is given.
+    """
+    if results_dir is None and not fake:
+        results_dir = RESULTS_DIR
+    loaded, codes = [], []
+    for i in range(runs):
+        if runs > 1:
+            print(f"\n[Bench] run {i + 1}/{runs}")
+        report = run(fake=fake, keep=keep)
+        print(format_report(report))
+        codes.append(exit_code(report, fake))
+        if results_dir:
+            path = write_run(report, results_dir, run_meta(fake))
+            print(f"  [Bench] results: {path}")
+            loaded.append({"file": os.path.relpath(path, results_dir),
+                           "meta": run_meta(fake), "report": report})
+    if results_dir and runs > 1:
+        summary = summarize(loaded)
+        path = os.path.join(results_dir, "summary.json")
+        with open(path, "w") as f:
+            json.dump(summary, f, indent=2, sort_keys=True)
+            f.write("\n")
+        print(format_summary(summary))
+        print(f"  [Bench] summary: {path}")
+    return max(codes)

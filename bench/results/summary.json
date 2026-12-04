@@ -1,0 +1,137 @@
+{
+  "decoys_broken": {
+    "count": 0,
+    "of": 6,
+    "per_function": {
+      "char_histogram": 0,
+      "moving_average": 0
+    }
+  },
+  "decoys_flagged": {
+    "count": 3,
+    "of": 6,
+    "per_function": {
+      "char_histogram": 3,
+      "moving_average": 0
+    }
+  },
+  "detected": {
+    "count": 15,
+    "of": 15,
+    "per_function": {
+      "find_duplicates": 3,
+      "has_pair_with_sum": 3,
+      "is_leap_year": 3,
+      "median": 3,
+      "word_count": 3
+    }
+  },
+  "errors": [],
+  "false_positives": [
+    {
+      "file": "run_20261204T083421Z.json",
+      "flagged": [
+        "histogram.py:char_histogram"
+      ]
+    },
+    {
+      "file": "run_20261204T083517Z.json",
+      "flagged": [
+        "histogram.py:char_histogram"
+      ]
+    },
+    {
+      "file": "run_20261204T083617Z.json",
+      "flagged": [
+        "histogram.py:char_histogram"
+      ]
+    }
+  ],
+  "files": [
+    "run_20261204T083421Z.json",
+    "run_20261204T083517Z.json",
+    "run_20261204T083617Z.json"
+  ],
+  "fixed": {
+    "count": 12,
+    "of": 15,
+    "per_function": {
+      "find_duplicates": 0,
+      "has_pair_with_sum": 3,
+      "is_leap_year": 3,
+      "median": 3,
+      "word_count": 3
+    }
+  },
+  "runs": 3,
+  "speedup": {
+    "find_duplicates": {
+      "max": null,
+      "median": null,
+      "min": null,
+      "n": 0,
+      "values": []
+    },
+    "has_pair_with_sum": {
+      "max": 835.8212292190613,
+      "median": 808.8543720955714,
+      "min": 595.5460540450658,
+      "n": 3,
+      "values": [
+        595.5460540450658,
+        808.8543720955714,
+        835.8212292190613
+      ]
+    }
+  },
+  "tokens_per_run": [
+    {
+      "by_model": {
+        "openai/gpt-4.1": {
+          "stages": 6,
+          "tokens_in": 2049,
+          "tokens_out": 1339
+        },
+        "openai/gpt-4o": {
+          "stages": 15,
+          "tokens_in": 10790,
+          "tokens_out": 2042
+        }
+      },
+      "file": "run_20261204T083421Z.json",
+      "total": 16220
+    },
+    {
+      "by_model": {
+        "openai/gpt-4.1": {
+          "stages": 6,
+          "tokens_in": 2049,
+          "tokens_out": 1230
+        },
+        "openai/gpt-4o": {
+          "stages": 15,
+          "tokens_in": 10177,
+          "tokens_out": 2057
+        }
+      },
+      "file": "run_20261204T083517Z.json",
+      "total": 15513
+    },
+    {
+      "by_model": {
+        "openai/gpt-4.1": {
+          "stages": 6,
+          "tokens_in": 2049,
+          "tokens_out": 1270
+        },
+        "openai/gpt-4o": {
+          "stages": 15,
+          "tokens_in": 10535,
+          "tokens_out": 2038
+        }
+      },
+      "file": "run_20261204T083617Z.json",
+      "total": 15892
+    }
+  ]
+}

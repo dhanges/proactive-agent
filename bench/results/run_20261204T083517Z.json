@@ -1,0 +1,171 @@
+{
+  "meta": {
+    "commit": "0a32cdb35c7bb42084202316a759186164fc4d52",
+    "fake": false,
+    "models": {
+      "analyst": "openai/gpt-4o",
+      "architect": "openai/gpt-4o",
+      "complexity": "openai/gpt-4o",
+      "testgen": "openai/gpt-4.1"
+    },
+    "timestamp": "2026-12-04T08:35:17.913356+00:00"
+  },
+  "report": {
+    "bugs": 3,
+    "complexity": 2,
+    "decoys": 2,
+    "decoys_broken": [],
+    "decoys_flagged": 1,
+    "decoys_flagged_names": [
+      "char_histogram"
+    ],
+    "detected": [
+      "median",
+      "is_leap_year",
+      "word_count",
+      "find_duplicates",
+      "has_pair_with_sum"
+    ],
+    "errors": [],
+    "false_positives": [
+      "histogram.py:char_histogram"
+    ],
+    "fixed": [
+      "median",
+      "is_leap_year",
+      "word_count",
+      "has_pair_with_sum"
+    ],
+    "missed": [],
+    "planted": 5,
+    "speedups": {
+      "has_pair_with_sum": 808.8543720955714
+    },
+    "stages": {
+      "analyst": {
+        "n": 7,
+        "p50_ms": 1533.74483101652,
+        "p95_ms": 1710.6164122000337
+      },
+      "architect": {
+        "n": 8,
+        "p50_ms": 1980.1105615042616,
+        "p95_ms": 2547.7008637957624
+      },
+      "commit": {
+        "n": 5,
+        "p50_ms": 12.237909017130733,
+        "p95_ms": 16.681606986094266
+      },
+      "testgen": {
+        "n": 6,
+        "p50_ms": 1491.0873834887752,
+        "p95_ms": 1827.0937549968949
+      },
+      "validate_baseline": {
+        "n": 8,
+        "p50_ms": 784.2460565007059,
+        "p95_ms": 855.0544064564747
+      },
+      "validate_fixed": {
+        "n": 8,
+        "p50_ms": 786.6207490005763,
+        "p95_ms": 1002.8392891428667
+      }
+    },
+    "targets": [
+      {
+        "committed": true,
+        "file": "stats_median.py",
+        "flagged": true,
+        "function": "median",
+        "heldout_passed": true,
+        "kind": "bug"
+      },
+      {
+        "committed": true,
+        "file": "calendar_utils.py",
+        "flagged": true,
+        "function": "is_leap_year",
+        "heldout_passed": true,
+        "kind": "bug"
+      },
+      {
+        "committed": true,
+        "file": "text_stats.py",
+        "flagged": true,
+        "function": "word_count",
+        "heldout_passed": true,
+        "kind": "bug"
+      },
+      {
+        "committed": false,
+        "file": "dedupe.py",
+        "flagged": true,
+        "function": "find_duplicates",
+        "heldout_passed": true,
+        "kind": "complexity"
+      },
+      {
+        "committed": true,
+        "file": "pairs.py",
+        "flagged": true,
+        "function": "has_pair_with_sum",
+        "heldout_passed": true,
+        "kind": "complexity"
+      },
+      {
+        "committed": true,
+        "file": "histogram.py",
+        "flagged": true,
+        "function": "char_histogram",
+        "heldout_passed": true,
+        "kind": "decoy"
+      },
+      {
+        "committed": false,
+        "file": "windows.py",
+        "flagged": false,
+        "function": "moving_average",
+        "heldout_passed": true,
+        "kind": "decoy"
+      }
+    ],
+    "timed": {
+      "has_pair_with_sum": {
+        "after_s": 0.0002539320266805589,
+        "before_s": 0.20539402999565937,
+        "speedup": 808.8543720955714
+      }
+    },
+    "timings": {
+      "find_duplicates": {
+        "after_s": null,
+        "before_s": 0.15773228500620462,
+        "fixed": false,
+        "speedup": null
+      },
+      "has_pair_with_sum": {
+        "after_s": 0.0002539320266805589,
+        "before_s": 0.20539402999565937,
+        "fixed": true,
+        "speedup": 808.8543720955714
+      }
+    },
+    "tokens": {
+      "by_model": {
+        "openai/gpt-4.1": {
+          "stages": 6,
+          "tokens_in": 2049,
+          "tokens_out": 1230
+        },
+        "openai/gpt-4o": {
+          "stages": 15,
+          "tokens_in": 10177,
+          "tokens_out": 2057
+        }
+      },
+      "total": 15513
+    }
+  }
+}

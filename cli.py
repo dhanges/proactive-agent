@@ -106,7 +106,7 @@ def cmd_fixes(args):
 def cmd_bench(args):
     """Run the planted-issue bench and print the report."""
     import bench
-    sys.exit(bench.main(fake=args.fake, keep=args.keep))
+    sys.exit(bench.main(fake=args.fake, keep=args.keep, runs=args.runs))
 
 
 def cmd_conflicts(args):
@@ -200,6 +200,9 @@ def main():
                               help="Use the offline fake provider (CI smoke test)")
     bench_parser.add_argument("--keep", action="store_true",
                               help="Keep the temp copy with the applied fixes")
+    bench_parser.add_argument("--runs", type=int, default=1,
+                              help="Run the bench N times; real runs write "
+                                   "bench/results/run_*.json and, for N > 1, summary.json")
 
     # conflicts command: what two branches both change
     conflicts_parser = subparsers.add_parser(
