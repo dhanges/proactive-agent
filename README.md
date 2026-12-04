@@ -166,6 +166,7 @@ Before the agent writes a fix (on approval, or immediately with `AUTO_APPLY=true
 ```bash
 make up                         # Neo4j, Postgres and Docker are needed
 python cli.py bench             # real models from models.yaml
+python cli.py bench --runs 3    # three real runs plus bench/results/summary.json
 python cli.py bench --fake      # offline fake provider (CI runs this)
 ```
 
@@ -175,7 +176,18 @@ The bench copies the repository to a temp directory, runs the full pipeline on e
 - the speedup of each fixed complexity issue, timed in the sandbox on the same input before and after
 - p50 and p95 latency per pipeline stage
 
+Every real-model run saves everything it computed to `bench/results/run_<timestamp>.json`: detected, fixed, false positives, decoys flagged and broken, each target's outcome, before and after times and speedup per complexity function, stage p50/p95, tokens, the models and the git commit. With `--runs N` (N > 1) it also writes `bench/results/summary.json` over those runs: detected and fixed out of N × 5, decoys flagged and broken out of N × 2, speedup per function (min, median, max over the runs that fixed it) and tokens per run. Fake runs write no results files.
+
 Every pipeline run, not only bench runs, writes one row per executed stage to the `stage_timings` table: duration, model, time to first token and tokens. The bench runs leave their rows in `audit_ledger` and `stage_timings`, with `triggered_by = bench`.
+
+### Graph size on FastAPI
+
+```bash
+make up
+python scripts/graph_stats.py   # clones FastAPI 0f7b6fd into /tmp, scans --graph-only --full
+```
+
+It counts nodes by label and edges by type with Cypher, for the whole clone and for the `fastapi/` package alone (an edge counts when both ends are in the scope), and writes `bench/results/graph_stats.json`.
 
 ## Known Limitations
 **Calls on objects of unknown type are only linked when the name is unique**
@@ -197,13 +209,13 @@ Tests are generated for the entire file but fixes target one function. Pre-exist
 The Analyst reports one issue per run — the most severe( a runtime error is more severe than performance optimisation). Multiple issues in the same file are fixed sequentially across successive file saves.
 
 **The Analyst can flag non-issues**
-Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean. The bench includes two decoy functions (correct and already optimal) to measure this. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), the Analyst found all 5 planted issues and flagged 1 of the 2 decoys: `char_histogram`, a nested loop over lines and characters that is linear in the input, reported as O(n²). Its rewrite still passed the decoy's held-out tests, so the false positive cost an unnecessary change, not a broken one.
+Prompt constraints reduce false positives but do not eliminate them. For example, when no complexity issues exist the Analyst scans all functions for bugs and can flag a function that returns an item where its name suggests a boolean. The bench includes two decoy functions (correct and already optimal) to measure this. Over three bench runs (GPT-4o analyst and Architect, GPT-4.1 test generator; `bench/results/summary.json`), the Analyst found 15/15 planted issues and flagged 3 of 6 decoy checks: `char_histogram` in every run (a nested loop over lines and characters that is linear in the input) and `moving_average` in none. The rewrites broke none of the decoys' held-out tests (0/6), so the false positive cost an unnecessary change, not a broken one.
 
 **The API container runs as root with the host Docker socket mounted**
 This is effectively root access on the host. Sandbox containers run with no network, no Linux capabilities, a 128-process and 256 MB limit, a read-only mount and a 60 s timeout, and have no Docker socket access; only the API container does.
 
 **Tests and fixes come from models of the same provider**
-The test generator uses a different model than the Architect (GPT-4.1 and GPT-4o, both OpenAI, in `models.yaml`), but they are not independent: a shared blind spot can produce a wrong fix and a generated test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees. In one bench run (GPT-4o analyst and Architect, GPT-4.1 test generator), 4 of 5 planted issues were fixed by that measure. For the fifth, all three GPT-4o attempts at `find_duplicates` changed the output order, the generated tests rejected each one, and nothing was applied.
+The test generator uses a different model than the Architect (GPT-4.1 and GPT-4o, both OpenAI, in `models.yaml`), but they are not independent: a shared blind spot can produce a wrong fix and a generated test that accepts it. Tests are asked to check intended behaviour, and the baseline run on the original file filters out tests that were already wrong. In the bench, "fixed" is judged only by held-out tests the agent never sees. Over three bench runs (GPT-4o analyst and Architect, GPT-4.1 test generator; `bench/results/summary.json`), 12 of 15 planted issues were fixed by that measure. The three misses are all `find_duplicates`: in every run, each of the three GPT-4o attempts broke a generated test that passed on the original (`test_find_duplicates_normal`), so nothing was applied. The ledger's sandbox output shows why: the rewrites return duplicates in the order of their second appearance (`[2, 1]` where `[1, 2]` is expected), not their first.
 
 **Docker-in-Docker path constraints**
 The sandbox runs via the host Docker socket. Temp files must be in /tmp (shared between the API container and host). Files in other container-only paths are not visible to sandbox containers.

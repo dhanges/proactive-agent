@@ -1,0 +1,59 @@
+{
+  "definitions": {
+    "edge_rule": "an edge is counted in a scope when both of its ends are in the scope",
+    "excluded_files": "test_*.py / *_test.py, generated_tests/, dot-dirs, venvs, caches and anything in the clone's .gitignore are not parsed (ignore.py)",
+    "node_rule": "a node is in a scope when its file path starts with the scope prefix",
+    "nodes": "File, Class, Function, Method: top-level functions and class methods only"
+  },
+  "generated_at": "2026-12-04T08:33:04.816652+00:00",
+  "scan": {
+    "command": "cli.py scan <path> --graph-only --full",
+    "graph_version": 3,
+    "seconds": 35.95
+  },
+  "scopes": {
+    "fastapi_package": {
+      "calls_cross_file": 176,
+      "calls_to_init": 15,
+      "edges": {
+        "CALLS": 464,
+        "CONTAINS": 318,
+        "HAS_MEMBER": 217,
+        "IMPORTS": 129,
+        "INHERITS": 72
+      },
+      "nodes": {
+        "Class": 122,
+        "File": 54,
+        "Function": 196,
+        "Method": 217
+      },
+      "total_edges": 1200,
+      "total_nodes": 589
+    },
+    "whole_repo": {
+      "calls_cross_file": 521,
+      "calls_to_init": 15,
+      "edges": {
+        "CALLS": 946,
+        "CONTAINS": 1387,
+        "HAS_MEMBER": 251,
+        "IMPORTS": 624,
+        "INHERITS": 216
+      },
+      "nodes": {
+        "Class": 385,
+        "File": 666,
+        "Function": 1002,
+        "Method": 251
+      },
+      "total_edges": 3424,
+      "total_nodes": 2304
+    }
+  },
+  "source": {
+    "commit": "0f7b6fd38a70f53680cc4b78123873c41c6ae04a",
+    "path": "/tmp/fastapi-0f7b6fd",
+    "repo_url": "https://github.com/fastapi/fastapi.git"
+  }
+}

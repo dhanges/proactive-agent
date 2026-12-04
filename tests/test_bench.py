@@ -239,8 +239,8 @@ def test_cli_bench_fake_calls_the_bench(monkeypatch):
     import cli
     calls = []
 
-    def fake_main(fake=False, keep=False):
-        calls.append((fake, keep))
+    def fake_main(fake=False, keep=False, runs=1):
+        calls.append((fake, keep, runs))
         return 0
 
     monkeypatch.setattr(bench, "main", fake_main)
@@ -248,4 +248,121 @@ def test_cli_bench_fake_calls_the_bench(monkeypatch):
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 0
-    assert calls == [(True, False)]
+    assert calls == [(True, False, 1)]
+
+    monkeypatch.setattr(sys, "argv", ["cli.py", "bench", "--runs", "3"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert calls[-1] == (False, False, 3)
+
+
+# ── results files ────────────────────────────────────────────────────────
+
+def test_score_keeps_before_times_of_unfixed_complexity_targets(targets):
+    outcomes = {"dedupe.py": outcome(["find_duplicates"], committed=False),
+                "pairs.py": outcome(["has_pair_with_sum"], committed=True)}
+    speed = {"dedupe.py": {"before_s": 0.5},
+             "pairs.py": {"before_s": 1.0, "after_s": 0.002}}
+    report = bench.score(targets, outcomes, {t.file: True for t in targets}, speed)
+
+    assert report["timings"]["find_duplicates"] == {
+        "before_s": 0.5, "after_s": None, "speedup": None, "fixed": False}
+    assert report["timings"]["has_pair_with_sum"]["speedup"] == pytest.approx(500.0)
+    assert report["timings"]["has_pair_with_sum"]["fixed"] is True
+
+
+def test_score_lists_each_target_and_flagged_decoys(targets):
+    outcomes = {"histogram.py": outcome(["char_histogram"], committed=True),
+                "stats_median.py": outcome(["median"], committed=True)}
+    heldout = {t.file: True for t in targets}
+    heldout["histogram.py"] = False
+    report = bench.score(targets, outcomes, heldout, {})
+
+    assert report["decoys_flagged_names"] == ["char_histogram"]
+    rows = {r["function"]: r for r in report["targets"]}
+    assert set(rows) == {t.function for t in targets}
+    assert rows["median"] == {"function": "median", "file": "stats_median.py", "kind": "bug",
+                              "flagged": True, "committed": True, "heldout_passed": True}
+    assert rows["char_histogram"]["heldout_passed"] is False
+    assert rows["word_count"]["flagged"] is False
+
+
+def test_write_run_saves_the_whole_report_with_metadata(tmp_path, targets):
+    report = bench.score(targets, {"dedupe.py": outcome(["find_duplicates"], committed=True)},
+                         {"dedupe.py": True}, {"dedupe.py": {"before_s": 1.0, "after_s": 0.1}})
+    meta = {"fake": False, "models": {"analyst": "openai/gpt-4o"}}
+    first = bench.write_run(report, str(tmp_path), meta)
+    second = bench.write_run(report, str(tmp_path), meta)
+
+    assert first != second  # two runs in the same second never overwrite each other
+    for path in (first, second):
+        assert os.path.basename(path).startswith("run_") and path.endswith(".json")
+    with open(first) as f:
+        data = json.load(f)
+    assert data["meta"]["models"] == {"analyst": "openai/gpt-4o"}
+    assert "timestamp" in data["meta"]
+    assert data["report"]["timings"]["find_duplicates"]["speedup"] == pytest.approx(10.0)
+    assert data["report"]["fixed"] == ["find_duplicates"]
+
+
+def run_file(targets, detected, fixed, decoys_flagged=(), decoys_broken=(), speed=None,
+             total_tokens=0, name="run_x.json"):
+    """A results file as write_run would produce it, built through score()."""
+    outcomes = {}
+    for t in targets:
+        if t.function in detected or t.function in decoys_flagged:
+            outcomes[t.file] = outcome([t.function], committed=t.function in fixed
+                                       or t.function in decoys_flagged)
+    heldout = {t.file: t.function not in decoys_broken for t in targets}
+    for t in targets:
+        if t.kind != "decoy" and t.function in detected and t.function not in fixed:
+            heldout[t.file] = False
+    report = bench.score(targets, outcomes, heldout, speed or {},
+                         tokens={"by_model": {}, "total": total_tokens})
+    return {"file": name, "meta": {"timestamp": "t"}, "report": report}
+
+
+def test_summarize_aggregates_runs(targets):
+    runs = [
+        run_file(targets, detected={"median", "is_leap_year", "word_count", "find_duplicates",
+                                    "has_pair_with_sum"},
+                 fixed={"median", "is_leap_year", "word_count", "has_pair_with_sum"},
+                 decoys_flagged={"char_histogram"},
+                 speed={"pairs.py": {"before_s": 1.0, "after_s": 0.002},
+                        "dedupe.py": {"before_s": 0.3}},
+                 total_tokens=16000, name="run_1.json"),
+        run_file(targets, detected={"median", "word_count", "has_pair_with_sum"},
+                 fixed={"median", "has_pair_with_sum"},
+                 decoys_flagged={"char_histogram"}, decoys_broken={"char_histogram"},
+                 speed={"pairs.py": {"before_s": 1.0, "after_s": 0.001}},
+                 total_tokens=12000, name="run_2.json"),
+        run_file(targets, detected={"median"}, fixed={"median"},
+                 speed={"pairs.py": {"before_s": 1.0}}, total_tokens=9000, name="run_3.json"),
+    ]
+    s = bench.summarize(runs)
+
+    assert s["runs"] == 3
+    assert s["detected"]["count"] == 9 and s["detected"]["of"] == 15
+    assert s["fixed"]["count"] == 7 and s["fixed"]["of"] == 15
+    assert s["fixed"]["per_function"]["median"] == 3
+    assert s["fixed"]["per_function"]["find_duplicates"] == 0
+    assert s["decoys_flagged"] == {"count": 2, "of": 6,
+                                   "per_function": {"char_histogram": 2, "moving_average": 0}}
+    assert s["decoys_broken"]["count"] == 1 and s["decoys_broken"]["of"] == 6
+    pairs = s["speedup"]["has_pair_with_sum"]
+    assert pairs["n"] == 2
+    assert pairs["min"] == pytest.approx(500.0)
+    assert pairs["median"] == pytest.approx(750.0)
+    assert pairs["max"] == pytest.approx(1000.0)
+    assert s["speedup"]["find_duplicates"] == {"n": 0, "min": None, "median": None,
+                                               "max": None, "values": []}
+    assert [r["total"] for r in s["tokens_per_run"]] == [16000, 12000, 9000]
+    assert [r["file"] for r in s["tokens_per_run"]] == ["run_1.json", "run_2.json", "run_3.json"]
+
+
+def test_summary_table_shows_the_fractions(targets):
+    runs = [run_file(targets, detected={"median"}, fixed={"median"}, name=f"run_{i}.json")
+            for i in range(3)]
+    text = bench.format_summary(bench.summarize(runs))
+    for needle in ("3/15", "0/6", "has_pair_with_sum", "median", "run_0.json"):
+        assert needle in text, needle
